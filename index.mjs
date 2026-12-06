@@ -178,6 +178,14 @@ function usageOf(turnResult) {
   }
 }
 
+function webSearchEnabled({ env = process.env, body = {} } = {}) {
+  const configuredValue = String(env.MCLOUD_WEB_SEARCH ?? "").trim().toLowerCase()
+  if (configuredValue === "1" || configuredValue === "true" || configuredValue === "on") return true
+  if (configuredValue === "0" || configuredValue === "false" || configuredValue === "off") return false
+  const requestValue = body.web_search ?? body.webSearch
+  return requestValue === true || requestValue === 1 || requestValue === "1"
+}
+
 function turnErrorResponse(turnResult) {
   return errorResponse({ message: turnResult.error, code: turnResult.code, status: 502 })
 }
@@ -407,7 +415,7 @@ export const LingxiPlugin = async () => {
                   modelType: resolvedModelType,
                   signal: abortController.signal,
                 }),
-                webSearch: true,
+                webSearch: webSearchEnabled({ body: parsedBody }),
                 signal: abortController.signal,
                 ...hooks,
               })

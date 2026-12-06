@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## 0.2.6 — 2026-12-06
+
+- **联网搜索改为可配，默认关**。此前 `webSearch: true` 硬编码，每个请求都强制联网。实测同一模型 `blian_deepseek_v4_pro`（deepseek-v4-pro）：联网开+思考开 35.7s、联网关+思考开 8.7s、联网关+思考关 5.6s——慢 6 倍以上，是「请求一直不回来、客户端 499」的主因。
+- 打开方式二选一：请求体里带 `web_search: true`（或 `webSearch: true`），或设环境变量 `MCLOUD_WEB_SEARCH=1`。设 `0` 可强制关闭（默认就是关）。
+- 试过 11 个「输出长度上限」字段（maxTokens / maxOutputTokens / outputLength / maxResponseLength / maxReplyLength / maxLength / outputTokenLimit / answerMaxLength / maxOutputLength / maxGenerateLength），上游全不认，输出长度不受控——因此不传 `max_tokens`，避免给客户端假的长度承诺。
+- 测试 139 → 141 条：默认关、请求体开关、环境变量开关各一条，原「联网搜索固定开」断言改为「默认关」。
+
 ## 0.2.5 — 2026-12-01
 
 - **第一次就能读到**。三处修正：

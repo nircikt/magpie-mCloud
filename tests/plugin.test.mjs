@@ -224,8 +224,47 @@ test("端到端：模型切换走账号级接口，请求体里没有 model 字�
   assert.equal(modelSwitches.at(-1).body.modelType, "blian_qwen38_max")
   const chatRequest = fakeUpstream.chats().at(-1)
   assert.equal("model" in chatRequest.body.dialogueInput, false, "对话请求体里不该有模型字段")
-  assert.equal(chatRequest.body.dialogueInput.enableForceNetworkSearch, true, "联网搜索固定开")
+  assert.equal(chatRequest.body.dialogueInput.enableForceNetworkSearch, false, "联网搜索默认关，可按请求打开")
   assert.equal(chatRequest.body.dialogueInput.enableModelThinking, true, "支持的模型固定开深度思考")
+})
+
+test("端到端：请求体 web_search=true 时打开联网搜索", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(frame("好", { finishReason: "stop" }))
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "blian_qwen38_flash", stream: false, web_search: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  const chatRequest = fakeUpstream.chats().at(-1)
+  assert.equal(chatRequest.body.dialogueInput.enableForceNetworkSearch, true, "请求体 web_search=true 应打开")
+})
+
+test("端到端：MCLOUD_WEB_SEARCH=1 时打开联网搜索", async () => {
+  const savedWebSearch = process.env.MCLOUD_WEB_SEARCH
+  process.env.MCLOUD_WEB_SEARCH = "1"
+  try {
+    fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+      responseObject.writeHead(200, { "content-type": "text/event-stream" })
+      responseObject.write(frame("好", { finishReason: "stop" }))
+      responseObject.end()
+    })
+    const loader = await loaderFor()
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "blian_qwen38_flash", stream: false, messages: [{ role: "user", content: "hi" }] }),
+    })
+    const chatRequest = fakeUpstream.chats().at(-1)
+    assert.equal(chatRequest.body.dialogueInput.enableForceNetworkSearch, true, "环境变量覆盖默认")
+  } finally {
+    if (savedWebSearch === undefined) delete process.env.MCLOUD_WEB_SEARCH
+    else process.env.MCLOUD_WEB_SEARCH = savedWebSearch
+  }
 })
 
 test("端到端：没有令牌 → 401，不打上游", async () => {
