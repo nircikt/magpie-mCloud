@@ -68,7 +68,7 @@ test("auth：四条登录路、图标、并发上限、没有插件开关", () =
   assert.ok(pasteMethod, "必须有粘贴令牌的退路")
   assert.equal(typeof pasteMethod.authorize, "function")
 
-  assert.equal(hooks.auth.options, undefined, "联网搜索固定开、深度思考按模型能力，不再给插件开关")
+  assert.equal(hooks.auth.options, undefined, "联网搜索和深度思考都按请求或环境变量控制，不给插件开关")
 })
 
 test("浏览器登录：被 MCLOUD_DISABLE_CDP 关掉 → 说明是开关问题，不是没浏览器", async () => {
@@ -225,7 +225,7 @@ test("端到端：模型切换走账号级接口，请求体里没有 model 字�
   const chatRequest = fakeUpstream.chats().at(-1)
   assert.equal("model" in chatRequest.body.dialogueInput, false, "对话请求体里不该有模型字段")
   assert.equal(chatRequest.body.dialogueInput.enableForceNetworkSearch, false, "联网搜索默认关，可按请求打开")
-  assert.equal(chatRequest.body.dialogueInput.enableModelThinking, true, "支持的模型固定开深度思考")
+  assert.equal(chatRequest.body.dialogueInput.enableModelThinking, false, "深度思考默认关，可按请求打开")
 })
 
 test("端到端：请求体 web_search=true 时打开联网搜索", async () => {
@@ -264,6 +264,61 @@ test("端到端：MCLOUD_WEB_SEARCH=1 时打开联网搜索", async () => {
   } finally {
     if (savedWebSearch === undefined) delete process.env.MCLOUD_WEB_SEARCH
     else process.env.MCLOUD_WEB_SEARCH = savedWebSearch
+  }
+})
+
+test("端到端：请求体 thinking=true 时打开深度思考", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(frame("好", { finishReason: "stop" }))
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "blian_qwen38_max", stream: false, thinking: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  const chatRequest = fakeUpstream.chats().at(-1)
+  assert.equal(chatRequest.body.dialogueInput.enableModelThinking, true, "请求体 thinking=true 应打开")
+})
+
+test("端到端：请求体 reasoning.effort=high 时打开深度思考", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(frame("好", { finishReason: "stop" }))
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "blian_qwen38_max", stream: false, reasoning: { effort: "high" }, messages: [{ role: "user", content: "hi" }] }),
+  })
+  const chatRequest = fakeUpstream.chats().at(-1)
+  assert.equal(chatRequest.body.dialogueInput.enableModelThinking, true, "reasoning.effort=high 应打开")
+})
+
+test("端到端：MCLOUD_THINKING=1 时打开深度思考", async () => {
+  const savedThinking = process.env.MCLOUD_THINKING
+  process.env.MCLOUD_THINKING = "1"
+  try {
+    fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+      responseObject.writeHead(200, { "content-type": "text/event-stream" })
+      responseObject.write(frame("好", { finishReason: "stop" }))
+      responseObject.end()
+    })
+    const loader = await loaderFor()
+    await loader.fetch(`${loader.baseURL}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "blian_qwen38_max", stream: false, messages: [{ role: "user", content: "hi" }] }),
+    })
+    const chatRequest = fakeUpstream.chats().at(-1)
+    assert.equal(chatRequest.body.dialogueInput.enableModelThinking, true, "环境变量覆盖默认")
+  } finally {
+    if (savedThinking === undefined) delete process.env.MCLOUD_THINKING
+    else process.env.MCLOUD_THINKING = savedThinking
   }
 })
 

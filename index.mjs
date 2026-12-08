@@ -186,6 +186,18 @@ function webSearchEnabled({ env = process.env, body = {} } = {}) {
   return requestValue === true || requestValue === 1 || requestValue === "1"
 }
 
+function thinkingEnabled({ env = process.env, body = {} } = {}) {
+  const configuredValue = String(env.MCLOUD_THINKING ?? "").trim().toLowerCase()
+  if (configuredValue === "1" || configuredValue === "true" || configuredValue === "on") return true
+  if (configuredValue === "0" || configuredValue === "false" || configuredValue === "off") return false
+  const requestValue = body.thinking ?? body.reasoning?.effort
+  if (requestValue === false || requestValue === 0 || requestValue === "0") return false
+  if (requestValue === true || requestValue === 1 || requestValue === "1") return true
+  if (typeof requestValue !== "string") return false
+  const level = requestValue.trim().toLowerCase()
+  return level !== "" && level !== "none" && level !== "off" && level !== "false"
+}
+
 function turnErrorResponse(turnResult) {
   return errorResponse({ message: turnResult.error, code: turnResult.code, status: 502 })
 }
@@ -410,11 +422,13 @@ export const LingxiPlugin = async () => {
                   .filter((messageEntry) => messageEntry?.role === "system")
                   .map((messageEntry) => String(messageEntry.content ?? ""))
                   .join("\n\n"),
-                thinking: await modelSupportsThinking({
-                  authorization: credential.authorization,
-                  modelType: resolvedModelType,
-                  signal: abortController.signal,
-                }),
+                thinking:
+                  thinkingEnabled({ body: parsedBody }) &&
+                  (await modelSupportsThinking({
+                    authorization: credential.authorization,
+                    modelType: resolvedModelType,
+                    signal: abortController.signal,
+                  })),
                 webSearch: webSearchEnabled({ body: parsedBody }),
                 signal: abortController.signal,
                 ...hooks,
