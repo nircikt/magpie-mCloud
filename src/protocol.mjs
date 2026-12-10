@@ -1,3 +1,5 @@
+import { positiveMs, UpstreamError } from "./api.mjs"
+
 export const OVER_LIMIT_CODE = "10030301"
 export const AUTH_CODE = "01000002"
 export const MODEL_UNAVAILABLE_CODE = "01000001"
@@ -73,11 +75,18 @@ export function appendDelta(previousText, deltaChunk) {
   return `${previousText || ""}${deltaText}`
 }
 
-export async function readSse(body, onPayload) {
+export function bodyIdleMs() {
+  return positiveMs(process.env.MCLOUD_BODY_IDLE_MS, 60_000)
+}
+
+export async function readSse(body, onPayload, { idleMs = bodyIdleMs() } = {}) {
   if (!body) return
   const reader = body.getReader()
   const textDecoder = new TextDecoder()
   let lineBuffer = ""
+  let idleDeadline = Date.now() + idleMs
+  const idleError = () =>
+    new UpstreamError(`上游正文空闲超过 ${idleMs} 毫秒：没有新的 data 帧`, { status: 504, code: "upstream_timeout" })
   const handleLine = (line) => {
     const trimmedLine = line.trim()
     if (
@@ -89,9 +98,28 @@ export async function readSse(body, onPayload) {
     )
       return
     onPayload(trimmedLine.startsWith("data:") ? trimmedLine.slice(5).trim() : trimmedLine)
+    idleDeadline = Date.now() + idleMs
   }
   for (;;) {
-    const { done, value } = await reader.read()
+    const remainingTime = idleDeadline - Date.now()
+    if (remainingTime <= 0) {
+      reader.cancel().catch(() => {})
+      throw idleError()
+    }
+    let idleTimer
+    const idlePromise = new Promise((_, reject) => {
+      idleTimer = setTimeout(() => reject(idleError()), remainingTime)
+    })
+    let readResult
+    try {
+      readResult = await Promise.race([reader.read(), idlePromise])
+    } catch (caughtError) {
+      reader.cancel().catch(() => {})
+      throw caughtError
+    } finally {
+      clearTimeout(idleTimer)
+    }
+    const { done, value } = readResult
     if (done) break
     lineBuffer += textDecoder.decode(value, { stream: true })
     const lines = lineBuffer.split(/\r?\n/)

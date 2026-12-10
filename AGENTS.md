@@ -59,9 +59,9 @@ node tools/gen-package.mjs
 - Upstream frames carry text deltas, not full text. Join them. A full-text join loses characters and breaks tool markers.
 - Upstream answers 406 and code `01000002` when a token is invalid. Map that pair to 401. Keep that mapping.
 - Upstream rejects a model that is not in the account list with code `01000001`. The account list has 13 entries. The full catalogue has 28 entries.
-- A streamed reply starts with status 200. Report a later failure as an SSE error frame with a code and a status.
+- A streamed reply starts with status 200 after the first real delta. Report a later failure as an SSE error frame with a code and a status. Report a failure before that delta with its real HTTP status.
 - The upstream can send an empty stream with no error. Retry the turn two times, after 600 ms and 1500 ms.
 - Concurrency: 1, 2, 3, 4, 5 and 6 parallel turns all passed with a real token. The default cap is 4. Set `MCLOUD_MAX_CONCURRENCY` from 1 to 8 to change it.
-- The plugin declares no options. Web search is always on. Thinking follows the model capability bit `enableSetThinking`.
+- The plugin declares no options. Web search and thinking default off. Request fields or environment variables turn them on. The model capability bit gates thinking.
 - The upstream model is account state. A turn that needs a model switch waits in a per-account queue. Same-model turns do not wait.
 - The upstream rejects a small or odd PNG with 当前图片格式不支持处理. Map that text to status 400 and code invalid_request.

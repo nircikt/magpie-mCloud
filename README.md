@@ -97,6 +97,8 @@ Linux 上插件查找 `google-chrome`、`microsoft-edge` 和 `chromium`。magpie
 | `MCLOUD_WEB_SEARCH` | 空（关） | 设 `1` 强制打开联网搜索；设 `0` 强制关闭；不设则跟随请求体 `web_search`，都没有就关 |
 | `MCLOUD_THINKING` | 空（关） | 设 `1` 强制打开深度思考；设 `0` 强制关闭；不设则跟随请求体 `thinking`/`reasoning.effort`，都没有就关 |
 | `MCLOUD_MAX_CONCURRENCY` | 4 | 并发上限，1 到 8 |
+| `MCLOUD_HEAD_TIMEOUT_MS` | 30000 | 上游响应头超时（毫秒）。超时回 504 |
+| `MCLOUD_BODY_IDLE_MS` | 60000 | 正文空闲超时（毫秒）。只有真实 `data:` 帧续期，心跳不续期 |
 
 ## 读不到登录态时
 

@@ -1,5 +1,18 @@
 export const CLIENT_INFO = "||9|7.18.1|shell|shellVs|visitorId||android 13||||||"
 
+export function positiveMs(envValue, fallbackMs) {
+  const numericValue = Number(envValue)
+  return Number.isFinite(numericValue) && numericValue > 0 ? numericValue : fallbackMs
+}
+
+export function headTimeoutMs() {
+  return positiveMs(process.env.MCLOUD_HEAD_TIMEOUT_MS, 30_000)
+}
+
+export function resolveFetch() {
+  return globalThis.__magpieMcloudFetch || globalThis.fetch
+}
+
 export const AI_BASE = (process.env.MCLOUD_AI_BASE || "https://ai.yun.139.com").replace(/\/+$/, "")
 
 export function userBase() {
@@ -36,7 +49,7 @@ export class UpstreamError extends Error {
   }
 }
 
-export async function postJson(url, { authorization, body, version = "v2", fetchImpl = fetch, signal } = {}) {
+export async function postJson(url, { authorization, body, version = "v2", fetchImpl = resolveFetch(), signal } = {}) {
   const httpResponse = await fetchImpl(url, {
     method: "POST",
     headers: requestHeaders({ authorization, version }),
@@ -59,7 +72,7 @@ export async function postJson(url, { authorization, body, version = "v2", fetch
   return parsedJson
 }
 
-export async function fetchUserId({ authorization, fetchImpl = fetch, signal } = {}) {
+export async function fetchUserId({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const userPayload = await postJson(`${userBase()}/user/getUser`, {
     authorization,
     body: {},
@@ -77,7 +90,7 @@ export async function fetchUserId({ authorization, fetchImpl = fetch, signal } =
   return userId
 }
 
-export async function verifyAuthorization({ authorization, fetchImpl = fetch, signal } = {}) {
+export async function verifyAuthorization({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const failureReasons = []
   for (const version of ["v1", "v2"]) {
     try {
@@ -108,7 +121,7 @@ export async function postChat({
   sessionId = "",
   attachment,
   signal,
-  fetchImpl = fetch,
+  fetchImpl = resolveFetch(),
   tid,
 } = {}) {
   const requestBody = {
@@ -134,16 +147,36 @@ export async function postChat({
       ...(attachment ? { attachment } : {}),
     },
   }
-  const httpResponse = await fetchImpl(`${AI_BASE}/api/outer/assistant/chat/v2/add`, {
-    method: "POST",
-    headers: requestHeaders({ authorization, version: "v1", accept: "text/event-stream", tid }),
-    body: JSON.stringify(requestBody),
-    signal,
+  const headController = new AbortController()
+  if (signal) {
+    if (signal.aborted) headController.abort()
+    else signal.addEventListener("abort", () => headController.abort(), { once: true })
+  }
+  let headTimer
+  const headTimeout = new Promise((_, reject) => {
+    headTimer = setTimeout(() => {
+      headController.abort()
+      reject(new UpstreamError("上游响应头超时：云盘迟迟不接这次对话", { status: 504, code: "upstream_timeout" }))
+    }, headTimeoutMs())
   })
+  let httpResponse
+  try {
+    httpResponse = await Promise.race([
+      fetchImpl(`${AI_BASE}/api/outer/assistant/chat/v2/add`, {
+        method: "POST",
+        headers: requestHeaders({ authorization, version: "v1", accept: "text/event-stream", tid }),
+        body: JSON.stringify(requestBody),
+        signal: headController.signal,
+      }),
+      headTimeout,
+    ])
+  } finally {
+    clearTimeout(headTimer)
+  }
   return { res: httpResponse, body: requestBody }
 }
 
-export async function getAccountConfig({ authorization, userId, fetchImpl = fetch, signal } = {}) {
+export async function getAccountConfig({ authorization, userId, fetchImpl = resolveFetch(), signal } = {}) {
   const configResponse = await postJson(`${AI_BASE}/api/outer/assistant/chat/config/get`, {
     authorization,
     body: { userId, sourceChannel: sourceChannel(), versionInfo: { h5Version: h5Version() } },
@@ -154,7 +187,7 @@ export async function getAccountConfig({ authorization, userId, fetchImpl = fetc
   return configResponse.data || {}
 }
 
-export async function switchModel({ authorization, userId, modelType, thinking, networkSearch, fetchImpl = fetch, signal } = {}) {
+export async function switchModel({ authorization, userId, modelType, thinking, networkSearch, fetchImpl = resolveFetch(), signal } = {}) {
   const requestBody = { userId, sourceChannel: sourceChannel(), modelType }
   if (thinking !== undefined) requestBody.modelThinkingStatus = !!thinking
   if (networkSearch !== undefined) requestBody.networkSearchStatus = !!networkSearch

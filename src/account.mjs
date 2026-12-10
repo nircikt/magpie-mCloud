@@ -1,11 +1,17 @@
-import { UpstreamError, fetchUserId, getAccountConfig, switchModel } from "./api.mjs"
+import { UpstreamError, fetchUserId, getAccountConfig, resolveFetch, switchModel } from "./api.mjs"
 
 const CACHE_TTL_MS = 5 * 60_000
 const HIGHEST_CACHE_ENTRIES = 200
 
-const userIdCache = new Map()
-const configCache = new Map()
-const lastModelType = new Map()
+const sharedState = (globalThis.__magpieMcloudAccountState ??= {
+  userIdCache: new Map(),
+  configCache: new Map(),
+  lastModelType: new Map(),
+  accountQueues: new Map(),
+})
+const userIdCache = sharedState.userIdCache
+const configCache = sharedState.configCache
+const lastModelType = sharedState.lastModelType
 
 const cacheKeyOf = (authorization) => String(authorization || "")
 
@@ -27,7 +33,7 @@ function recallCacheRecord(cacheMap, cacheKey) {
   return cacheRecord.value
 }
 
-export async function ensureUserId({ authorization, fetchImpl = fetch, signal } = {}) {
+export async function ensureUserId({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const cacheKey = cacheKeyOf(authorization)
   const cachedUserId = recallCacheRecord(userIdCache, cacheKey)
   if (cachedUserId !== undefined) return cachedUserId
@@ -36,7 +42,7 @@ export async function ensureUserId({ authorization, fetchImpl = fetch, signal } 
   return userId
 }
 
-export async function ensureModel({ authorization, modelType, fetchImpl = fetch, signal } = {}) {
+export async function ensureModel({ authorization, modelType, fetchImpl = resolveFetch(), signal } = {}) {
   if (!modelType) return
   const cacheKey = cacheKeyOf(authorization)
   if (recallCacheRecord(lastModelType, cacheKey) === modelType) return
@@ -46,7 +52,7 @@ export async function ensureModel({ authorization, modelType, fetchImpl = fetch,
   configCache.delete(cacheKey)
 }
 
-export async function accountModels({ authorization, fetchImpl = fetch, signal } = {}) {
+export async function accountModels({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const cacheKey = cacheKeyOf(authorization)
   const cachedModels = recallCacheRecord(configCache, cacheKey)
   if (cachedModels) return cachedModels
@@ -73,14 +79,14 @@ export async function accountModels({ authorization, fetchImpl = fetch, signal }
   return models
 }
 
-export async function resolveModelType({ authorization, modelId, fetchImpl = fetch, signal } = {}) {
+export async function resolveModelType({ authorization, modelId, fetchImpl = resolveFetch(), signal } = {}) {
   if (!modelId) return ""
   const models = await accountModels({ authorization, fetchImpl, signal })
   const matchingModel = models.find((modelItem) => modelItem.code === modelId) || models.find((modelItem) => modelItem.name === modelId)
   return matchingModel ? matchingModel.code : ""
 }
 
-const accountQueues = new Map()
+const accountQueues = sharedState.accountQueues
 
 export function modelSwitchNeeded({ authorization, modelType }) {
   if (!modelType) return false

@@ -1,4 +1,4 @@
-import { UpstreamError, postChat } from "./api.mjs"
+import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
 import { DEFAULT_BUDGET, buildDialogue, buildSystemPrompt } from "./prompt.mjs"
 import { OVER_LIMIT_CODE, appendDelta, parseFrame, readSse } from "./protocol.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
@@ -57,7 +57,7 @@ export async function runTurn(opts) {
     sessionId = "",
     attachment,
     signal,
-    fetchImpl = fetch,
+    fetchImpl = resolveFetch(),
     onDelta = () => {},
     onReasoning = () => {},
   } = opts

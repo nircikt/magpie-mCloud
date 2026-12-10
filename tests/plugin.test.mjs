@@ -362,5 +362,59 @@ test("package.json：入口、清单、图标与代码里那份一致", () => {
   assert.ok(pkg.files.includes("src/"), "新增模块必须随包发出去")
   assert.equal(pkg.magpie.icon, hooks.auth.icon, "插件卡与 provider 卡图标必须一致")
   assert.equal(pkg.magpie.maxConcurrency, hooks.auth.maxConcurrency)
-  assert.match(pkg.repository.url, /cat-clash\/magpie-mCloud/, "仓库地址必须是发布用的那份")
+  assert.match(pkg.repository.url, /nircikt\/magpie-mCloud/, "仓库地址必须是发布用的那份")
 })
+
+test("端到端：首字节前失败回真实 401，不吞成 200 SSE", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.end(`${JSON.stringify({ success: false, code: "01000002", message: "鉴权失败" })}\n`)
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "huoshan_deepseek_v4_1_flash", stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(fetchResponse.status, 401)
+  assert.equal((await fetchResponse.json()).error.code, "session_expired")
+})
+
+test("端到端：空流重试后回 502 empty_content，不算假 ✓", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.end(stopFrame())
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "huoshan_deepseek_v4_1_flash", messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(fetchResponse.status, 502)
+  assert.equal((await fetchResponse.json()).error.code, "empty_content")
+})
+
+test("模型条目：两种工具声明位置都写对，输出五类布尔齐全", async () => {
+  const modelEntry = (await import("../src/models.mjs")).modelEntry({ id: "huoshan_deepseek_v4_1_flash" })
+  assert.equal(modelEntry.toolcall, true)
+  assert.equal(modelEntry.tool_call, true)
+  assert.equal(modelEntry.apiId, undefined)
+  assert.deepEqual(modelEntry.capabilities.output, { text: true, image: false, audio: false, video: false, pdf: false })
+})
+
+test("端到端：宿主传入 options.fetch 时走宿主实现", async () => {
+  let upstreamCalls = 0
+  const hostFetch = async (...args) => {
+    upstreamCalls++
+    return globalThis.fetch(...args)
+  }
+  const plugin = await LingxiPlugin({}, { fetch: hostFetch })
+  fakeUpstream.setChatHandler(null)
+  const loader = await loaderFor(TOKEN, { plugin })
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    body: JSON.stringify({ model: "huoshan_deepseek_v4_1_flash", messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(fetchResponse.status, 200)
+  assert.ok(upstreamCalls > 0, "宿主 fetch 必须真正收到请求")
+})
+

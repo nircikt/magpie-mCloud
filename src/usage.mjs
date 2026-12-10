@@ -1,4 +1,4 @@
-import { postJson } from "./api.mjs"
+import { postJson, resolveFetch } from "./api.mjs"
 
 export function benefitBase() {
   return (process.env.MCLOUD_BENEFIT_BASE || "https://ypqy.mcloud.139.com").replace(/\/+$/, "")
@@ -17,7 +17,7 @@ export function formatTokens(tokenCount) {
 
 export const TOKEN_BENEFIT_NO = "RHR135"
 
-export async function readTokenBenefit({ authorization, userId, fetchImpl = fetch, signal }) {
+export async function readTokenBenefit({ authorization, userId, fetchImpl = resolveFetch(), signal }) {
   const benefitResponse = await postJson(`${benefitBase()}/isbo2/openApi/queryAvailableBenefitV2`, {
     authorization,
     body: { account: { userDomainId: userId }, benefitNo: TOKEN_BENEFIT_NO },

@@ -6,11 +6,14 @@ export const CODES = Object.freeze({
   invalidRequest: "invalid_request",
   contextLengthExceeded: "context_length_exceeded",
   modelNotFound: "model_not_found",
+  forbidden: "forbidden",
   rateLimited: "rate_limited",
   insufficientQuota: "insufficient_quota",
   upstreamError: "upstream_error",
   upstreamUnavailable: "upstream_unavailable",
   upstreamTimeout: "upstream_timeout",
+  emptyContent: "empty_content",
+  requestCancelled: "request_cancelled",
   notImplemented: "not_implemented",
   internalError: "internal_error",
 })
@@ -26,6 +29,10 @@ const OVER_LIMIT_TEXT = /超.{0,4}最大字符限制|超过.{0,4}字符限制|�
 const MODEL_TEXT = /模型.{0,12}(不存在|不可用|未开通)|model.{0,12}(not found|unavailable)|白名单/i
 const IMAGE_TEXT = /图片格式不支持|图片.{0,6}(不支持|无法处理)|unsupported image/i
 const CARD_TEXT = /功能推荐卡片|推荐以下功能|为您推荐|为你推荐/
+const QUOTA_TEXT = /(额度|权益|token).{0,10}(不足|用完|耗尽|已用尽|已耗尽)|insufficient.{0,12}(quota|credit|balance)|quota.{0,12}(exceeded|exhausted)|余额不足/i
+const NETWORK_TEXT = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|network|socket hang up|other side closed/i
+
+const KEPT_HEADER = Object.freeze({ "X-Magpie-Sign-In": "kept" })
 
 function errorBody({ message, code, type, status }) {
   return { error: { message: String(message || ""), type, code, status } }
@@ -34,21 +41,29 @@ function errorBody({ message, code, type, status }) {
 const errorTypeFor = (status) =>
   status === 401
     ? "authentication_error"
-    : status === 404
-      ? "model_not_found"
-      : status === 429
-        ? "rate_limited"
-        : status === 501
-          ? "not_implemented"
-          : status >= 500
-            ? "upstream_error"
-            : "invalid_request_error"
+    : status === 403
+      ? "permission_error"
+      : status === 404
+        ? "model_not_found"
+        : status === 429
+          ? "rate_limited"
+          : status === 499
+            ? "request_cancelled"
+            : status === 501
+              ? "not_implemented"
+              : status >= 500
+                ? "upstream_error"
+                : "invalid_request_error"
 
-export function jsonError(status, message, code, type) {
+export function jsonError(status, message, code, type, extraHeaders) {
   return new Response(JSON.stringify(errorBody({ message, code, type: type || errorTypeFor(status), status })), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", ...(extraHeaders || {}) },
   })
+}
+
+function isAbort(err, message) {
+  return err?.name === "AbortError" || err?.code === "ABORT_ERR" || /the operation was aborted|request cancelled/i.test(message)
 }
 
 export function errorResponse(err) {
@@ -56,7 +71,10 @@ export function errorResponse(err) {
   const message = String(err?.message ?? err ?? "")
   const errorCode = String(err?.code ?? "")
 
-  if (errorCode === UPSTREAM.auth || httpStatus === 401 || httpStatus === 403 || AUTH_TEXT.test(message)) {
+  if (isAbort(err, message)) {
+    return jsonError(499, message || "请求已取消", CODES.requestCancelled, "request_cancelled")
+  }
+  if (errorCode === UPSTREAM.auth || httpStatus === 401 || (httpStatus === 406 && AUTH_TEXT.test(message))) {
     return jsonError(
       401,
       message || "云盘不认这个令牌（鉴权失败）：重新登录云盘，粘一条新的 Basic 令牌",
@@ -71,23 +89,39 @@ export function errorResponse(err) {
       CODES.contextLengthExceeded,
     )
   }
+  if (httpStatus === 403) return jsonError(403, message || "当前账号无权使用这个模型", CODES.forbidden, "permission_error", KEPT_HEADER)
   if (errorCode === UPSTREAM.model || MODEL_TEXT.test(message)) {
-    return jsonError(404, message || "这个模型当前账号用不了：换一个模型再试", CODES.modelNotFound, "model_not_found")
+    return jsonError(404, message || "这个模型当前账号用不了：换一个模型再试", CODES.modelNotFound, "model_not_found", KEPT_HEADER)
   }
   if (CARD_TEXT.test(message)) {
-    return jsonError(502, message, CODES.upstreamError)
+    return jsonError(502, message, CODES.upstreamError, undefined, KEPT_HEADER)
   }
   if (IMAGE_TEXT.test(message)) {
     return jsonError(400, message || "这张图片上游处理不了：换一张再试", CODES.invalidRequest)
   }
-  if (httpStatus === 402) return jsonError(402, message, CODES.insufficientQuota, "insufficient_quota")
+  if (QUOTA_TEXT.test(message)) {
+    return jsonError(
+      429,
+      `${message}（余额不足：本月 Token 额度已用尽，等待重置或换账号）`,
+      CODES.insufficientQuota,
+      "insufficient_quota",
+      { "Retry-After": "60", ...KEPT_HEADER },
+    )
+  }
+  if (httpStatus === 402) return jsonError(402, message, CODES.insufficientQuota, "insufficient_quota", KEPT_HEADER)
   if (httpStatus === 413) return jsonError(413, message || "请求体过大", CODES.invalidRequest)
-  if (httpStatus === 429) return jsonError(429, message || "上游限流：稍后再试或换一个账号", CODES.rateLimited, "rate_limited")
+  if (httpStatus === 429) {
+    const retryAfter = String(err?.retryAfter || "20")
+    return jsonError(429, message || "上游限流：稍后再试或换一个账号", CODES.rateLimited, "rate_limited", { "Retry-After": retryAfter })
+  }
   if (httpStatus === 501) return jsonError(501, message, CODES.notImplemented, "not_implemented")
-  if (httpStatus === 503) return jsonError(503, message, CODES.upstreamUnavailable)
-  if (httpStatus === 504) return jsonError(504, message, CODES.upstreamTimeout)
+  if (httpStatus === 503) return jsonError(503, message, CODES.upstreamUnavailable, undefined, KEPT_HEADER)
+  if (httpStatus === 504) return jsonError(504, message, CODES.upstreamTimeout, undefined, KEPT_HEADER)
   if (httpStatus === 400) return jsonError(400, message, CODES.invalidRequest)
-  if (httpStatus >= 500 || httpStatus === 0) return jsonError(httpStatus || 502, message || "上游出错了", CODES.upstreamError)
+  if (NETWORK_TEXT.test(message)) {
+    return jsonError(503, message || "上游网络不通：稍后再试", CODES.upstreamUnavailable, undefined, KEPT_HEADER)
+  }
+  if (httpStatus >= 500) return jsonError(httpStatus, message || "上游出错了", CODES.upstreamError, undefined, KEPT_HEADER)
   return jsonError(httpStatus >= 400 ? httpStatus : 502, message, CODES.upstreamError)
 }
 

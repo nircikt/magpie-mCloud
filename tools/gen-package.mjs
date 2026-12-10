@@ -7,7 +7,7 @@ const { ICON: iconDataUri } = await import(pathToFileURL(path.join(REPOSITORY_RO
 
 const packageManifest = {
   name: "magpie-mCloud",
-  version: "0.2.5",
+  version: "0.3.0",
   description:
     "magpie provider for 中国移动云盘「灵犀」AI：手机号+短信、浏览器、粘贴令牌三条登录路；流式对话、深度思考/联网开关、工具调用（提示词约定 + 标准 tool_calls）。",
   type: "module",
@@ -31,7 +31,7 @@ const packageManifest = {
   engines: { node: "^22.19.0 || >=24.0.0" },
   magpie: { name: "移动云盘灵犀", icon: iconDataUri, maxConcurrency: 4 },
   scripts: { test: "node --test", check: "node tools/check.mjs" },
-  repository: { type: "git", url: "git+https://github.com/cat-clash/magpie-mCloud.git" },
+  repository: { type: "git", url: "git+https://github.com/nircikt/magpie-mCloud.git" },
 }
 
 fileSystem.writeFileSync(path.join(REPOSITORY_ROOT, "package.json"), JSON.stringify(packageManifest, null, 2) + "\n", "utf8")

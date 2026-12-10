@@ -32,20 +32,21 @@ export function modelEntry({ id, name, apiId, supportsThinking = true }) {
   return {
     id,
     name: name || id,
-    apiId: apiId || id,
     api: { id: apiId || id, url: AI_BASE, npm: SDK_PACKAGE },
     status: "active",
+    toolcall: true,
+    tool_call: true,
     variants: supportsThinking ? THINK_VARIANTS : NO_VARIANTS,
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
     limit: { context: 0, output: 0 },
-    modalities: { input: ["text", "image"], output: ["text"] },
+    modalities: { input: ["text", "image", "pdf"], output: ["text"] },
     capabilities: {
       temperature: true,
       reasoning: supportsThinking,
       toolcall: true,
       attachment: true,
       input: { text: true, image: true, audio: false, video: false, pdf: true },
-      output: { text: true },
+      output: { text: true, image: false, audio: false, video: false, pdf: false },
     },
   }
 }

@@ -231,5 +231,5 @@ test("模型能力：声明了附件能力", async () => {
   hooks.config(cfg)
   const modelEntry = cfg.provider.mcloud.models["huoshan_deepseek_v4_1_flash"]
   assert.equal(modelEntry.capabilities.attachment, true)
-  assert.deepEqual(modelEntry.modalities.input, ["text", "image"])
+  assert.deepEqual(modelEntry.modalities.input, ["text", "image", "pdf"])
 })

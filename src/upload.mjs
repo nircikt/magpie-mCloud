@@ -1,6 +1,6 @@
 import crypto from "node:crypto"
 
-import { postJson } from "./api.mjs"
+import { postJson, resolveFetch } from "./api.mjs"
 
 export function personalBase() {
   return (process.env.MCLOUD_PERSONAL_BASE || "https://personal-kd-njs.yun.139.com").replace(/\/+$/, "")
@@ -10,7 +10,7 @@ export const CHAT_FOLDER = "/AI空间/AI助手/对话文件"
 
 export const ATTACH = Object.freeze({ image: 3, document: 5 })
 
-const uploadedFileCache = new Map()
+const uploadedFileCache = (globalThis.__magpieMcloudUploadCache ??= new Map())
 const UPLOAD_CACHE_TTL_MS = 6 * 60 * 60 * 1000
 const UPLOAD_CACHE_MAX_ENTRIES = 200
 
@@ -52,7 +52,7 @@ export async function uploadToCloud({
   name,
   mime = "application/octet-stream",
   parentPath = CHAT_FOLDER,
-  fetchImpl = fetch,
+  fetchImpl = resolveFetch(),
   signal,
 } = {}) {
   if (!fileBuffer || !fileBuffer.length) throw new Error("要上传的文件是空的")

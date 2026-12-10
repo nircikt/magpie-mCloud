@@ -15,7 +15,11 @@ test("鉴权：406 + 01000002 必须是 401（当成上游故障就会一直重�
 
 test("鉴权：只有文案也要认", async () => {
   assert.equal(errorResponse({ status: 406, message: "鉴权失败" }).status, 401)
-  assert.equal(errorResponse({ status: 500, message: "token 已过期，请重新登录" }).status, 401)
+  assert.equal(errorResponse({ status: 500, message: "token 已过期，请重新登录" }).status, 500)
+  assert.equal(errorResponse({ status: 500, message: "token 已过期，请重新登录" }).headers.get("X-Magpie-Sign-In"), "kept")
+  assert.equal(errorResponse({ code: "01000002", message: "鉴权失败" }).status, 401)
+  assert.equal(errorResponse({ status: 403, message: "模型未开通" }).status, 403)
+  assert.equal(errorResponse({ status: 403, message: "模型未开通" }).headers.get("X-Magpie-Sign-In"), "kept")
 })
 
 test("超长：10030301 / 文案 → 400 context_length_exceeded", async () => {
@@ -44,10 +48,29 @@ test("限流 / 不可用 / 超时 各有各的码", async () => {
   assert.equal((await bodyOf(errorResponse({ status: 504, message: "x" }))).error.code, CODES.upstreamTimeout)
 })
 
-test("没有 status 的错误按 502 处理，不算我们的 bug", async () => {
+test("连接层断线报 503 且保留账号，不误判为令牌失效", async () => {
   const responseObject = errorResponse(new Error("socket hang up"))
-  assert.equal(responseObject.status, 502)
-  assert.equal((await bodyOf(responseObject)).error.code, CODES.upstreamError)
+  assert.equal(responseObject.status, 503)
+  assert.equal(responseObject.headers.get("X-Magpie-Sign-In"), "kept")
+  assert.equal((await bodyOf(responseObject)).error.code, CODES.upstreamUnavailable)
+})
+
+test("额度耗尽 → 429 + 命中词 + Retry-After（网关不再重试）", async () => {
+  const responseObject = errorResponse({ status: 502, message: "本月 Token 额度已用完" })
+  assert.equal(responseObject.status, 429)
+  assert.equal(responseObject.headers.get("Retry-After"), "60")
+  const bodyObject = await bodyOf(responseObject)
+  assert.match(bodyObject.error.message, /余额/)
+  assert.match(bodyObject.error.message, /余额不足/)
+  assert.equal(bodyObject.error.code, CODES.insufficientQuota)
+})
+
+test("用户取消 → 499，不算上游故障", async () => {
+  const abortError = new Error("This operation was aborted")
+  abortError.name = "AbortError"
+  const responseObject = errorResponse(abortError)
+  assert.equal(responseObject.status, 499)
+  assert.equal((await bodyOf(responseObject)).error.code, CODES.requestCancelled)
 })
 
 test("功能推荐卡片 → 502 + 原话", async () => {

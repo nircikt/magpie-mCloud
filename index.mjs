@@ -210,7 +210,8 @@ function attachmentFailure(attachmentError) {
   )
 }
 
-export const LingxiPlugin = async () => {
+export const LingxiPlugin = async (_input, options) => {
+  if (typeof options?.fetch === "function") globalThis.__magpieMcloudFetch = options.fetch
   return {
     async config(providerConfig) {
       providerConfig.provider ??= {}
@@ -451,6 +452,9 @@ export const LingxiPlugin = async () => {
                     CODES.upstreamError,
                   )
                 }
+                if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length) {
+                  return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent)
+                }
                 return Response.json({
                   id: `chatcmpl-${crypto.randomUUID()}`,
                   object: "chat.completion",
@@ -486,6 +490,71 @@ export const LingxiPlugin = async () => {
             const messageId = `chatcmpl-${crypto.randomUUID()}`
             const created = Math.floor(Date.now() / 1000)
             const textEncoder = new TextEncoder()
+            const frameQueue = []
+            let turnDone = false
+            let turnOutcome = null
+            let notifyDrain = null
+            let resolvePreflight = null
+            const preflight = new Promise((resolve) => {
+              resolvePreflight = resolve
+            })
+            const wakeDrain = () => {
+              if (notifyDrain) {
+                notifyDrain()
+                notifyDrain = null
+              }
+            }
+            const pushFrame = (frameObject) => {
+              frameQueue.push(frameObject)
+              wakeDrain()
+            }
+            const chunkFrame = (deltaObject, finishReason = null) => ({
+              id: messageId,
+              object: "chat.completion.chunk",
+              created,
+              model: modelId,
+              choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }],
+            })
+            const turnPromise = callTurn({
+              onDelta: (textDelta) => {
+                pushFrame(chunkFrame({ content: textDelta }))
+                resolvePreflight()
+              },
+              onReasoning: (reasoningDelta) => {
+                pushFrame(chunkFrame({ reasoning_content: reasoningDelta }))
+                resolvePreflight()
+              },
+            })
+            turnPromise.then(
+              (resultValue) => {
+                turnOutcome = { result: resultValue }
+                turnDone = true
+                resolvePreflight()
+                wakeDrain()
+              },
+              (errorObject) => {
+                turnOutcome = { error: errorObject }
+                turnDone = true
+                resolvePreflight()
+                wakeDrain()
+              },
+            )
+            await preflight
+            if (turnDone) {
+              if (turnOutcome.error) return errorResponse(turnOutcome.error)
+              const earlyResult = turnOutcome.result
+              if (earlyResult.error) return turnErrorResponse(earlyResult)
+              if (earlyResult.card && !earlyResult.text) {
+                return jsonError(
+                  502,
+                  "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
+                  CODES.upstreamError,
+                )
+              }
+              if (!String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length) {
+                return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent)
+              }
+            }
             let closed = false
             const stream = new ReadableStream({
               async start(streamController) {
@@ -498,63 +567,60 @@ export const LingxiPlugin = async () => {
                   }
                 }
                 const send = (frameObject) => writeText(`data: ${JSON.stringify(frameObject)}\n\n`)
-                const chunk = (deltaObject, finishReason = null) =>
-                  send({
-                    id: messageId,
-                    object: "chat.completion.chunk",
-                    created,
-                    model: modelId,
-                    choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }],
+                send(chunkFrame({ role: "assistant", content: "" }))
+                for (;;) {
+                  while (frameQueue.length) send(frameQueue.shift())
+                  if (turnDone) break
+                  await new Promise((resolve) => {
+                    notifyDrain = resolve
                   })
-
-                try {
-                  chunk({ role: "assistant", content: "" })
-                  const turnResult = await callTurn({
-                    onDelta: (textDelta) => chunk({ content: textDelta }),
-                    onReasoning: (reasoningDelta) => chunk({ reasoning_content: reasoningDelta }),
-                  })
+                }
+                if (turnOutcome.error) {
+                  const mappedResponse = errorResponse(turnOutcome.error)
+                  const errorPayload = await mappedResponse.json().catch(() => ({
+                    error: { message: String(turnOutcome.error?.message || turnOutcome.error) },
+                  }))
+                  send(errorPayload)
+                } else {
+                  const turnResult = turnOutcome.result || {}
                   if (turnResult.error) {
                     const errorPayload = await turnErrorResponse(turnResult).json().catch(() => ({
                       error: { message: turnResult.error },
                     }))
                     send(errorPayload)
+                  } else if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length) {
+                    send({ error: { message: "上游返回空正文：这轮没有生成内容", code: CODES.emptyContent } })
                   } else {
                     turnResult.toolCalls.forEach((toolCall, toolIndex) =>
-                      chunk({
-                        tool_calls: [
-                          {
-                            index: toolIndex,
-                            id: toolCall.id,
-                            type: "function",
-                            function: { name: toolCall.name, arguments: toolCall.arguments },
-                          },
-                        ],
-                      }),
+                      send(
+                        chunkFrame({
+                          tool_calls: [
+                            {
+                              index: toolIndex,
+                              id: toolCall.id,
+                              type: "function",
+                              function: { name: toolCall.name, arguments: toolCall.arguments },
+                            },
+                          ],
+                        }),
+                      ),
                     )
-                    chunk({}, turnResult.toolCalls.length ? "tool_calls" : "stop")
+                    send(chunkFrame({}, turnResult.toolCalls.length ? "tool_calls" : "stop"))
+                    send({
+                      id: messageId,
+                      object: "chat.completion.chunk",
+                      created,
+                      model: modelId,
+                      choices: [],
+                      usage: usageOf(turnResult),
+                    })
                   }
-                  send({
-                    id: messageId,
-                    object: "chat.completion.chunk",
-                    created,
-                    model: modelId,
-                    choices: [],
-                    usage: usageOf(turnResult),
-                  })
-                  writeText("data: [DONE]\n\n")
-                } catch (errorObject) {
-                  const mappedResponse = errorResponse(errorObject)
-                  const errorPayload = await mappedResponse.json().catch(() => ({
-                    error: { message: String(errorObject?.message || errorObject) },
-                  }))
-                  send(errorPayload)
-                  writeText("data: [DONE]\n\n")
-                } finally {
-                  closed = true
-                  try {
-                    streamController.close()
-                  } catch {}
                 }
+                writeText("data: [DONE]\n\n")
+                closed = true
+                try {
+                  streamController.close()
+                } catch {}
               },
               cancel() {
                 closed = true

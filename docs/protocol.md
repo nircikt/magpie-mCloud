@@ -83,6 +83,8 @@ MClaw 帧用 `params.agentType:"mclaw"` 区分。该帧还带 `params.agentId`�
 
 收尾标志是 `finishReason:"stop"`，或者 `isTypeWriteEnd`。真实模型名只在 `flowResult.modelType` 里。
 
+插件等到第一个真实 delta 或回合结束才回 200。之前的鉴权、额度、空正文错误回真实 HTTP 状态码。之后的错误仍按 SSE 错误帧发出。响应头超时 30 秒，正文空闲 60 秒；心跳不续期。
+
 ## 四、错误形状
 
 本节内容全部来自实测。
@@ -107,12 +109,13 @@ MClaw 帧用 `params.agentType:"mclaw"` 区分。该帧还带 `params.agentId`�
 
 App 的默认值是联网搜索开、深度思考关，见 @2036595 和 @2041591。每个模型带 `enableSetThinking` 和 `enableNetworkSearch` 两个能力位。模型不支持某项能力时，请求里的对应字段也是 `false`。
 
-本插件不给这两项开关：
+本插件两项开关默认都关，可按请求或环境变量打开：
 
-- **联网搜索固定开**：每轮都传 `enableForceNetworkSearch: true`。
-- **深度思考按模型能力固定开**：模型带 `enableSetThinking: true` 就传 `enableModelThinking: true`，否则传 `false`。
+- 请求体写 `web_search: true` 或 `thinking: true` 时打开对应字段。
+- 环境变量 `MCLOUD_WEB_SEARCH=1` 与 `MCLOUD_THINKING=1` 也可打开。设为 `0` 可强制关闭。
+- 深度思考还受模型能力位约束。模型带 `enableSetThinking: false` 时，即使请求打开也传 `false`。
 
-2026-11-30 真机实测：`blian_deepseek_v4_pro` 与 `blian_qwen38_max` 收到思考字段 `true`，`huoshan_glm_5_3` 收到 `false`。三轮的搜索字段都是 `true`，回答里带 `[8]`、`[19]` 这类引用编号，说明联网检索确实生效。
+2026-12-08 真机实测：默认关时 `huoshan_deepseek_v4_1_flash` 首字 12.9 秒，开时 35.36 秒；`blian_deepseek_v4_pro` 关时 12.42 秒，开时 17.34 秒。首字慢会让路由器跳过本插件。更早的 2026-11-30 实测中，联网开时回答带 `[8]`、`[19]` 引用编号，说明联网检索确实生效。
 
 ## 六、工具调用
 
@@ -250,6 +253,10 @@ App 内嵌的 AI 前端 `ai-helper` 用 localStorage 的 `login_tokenInfo`。该
 | `MCLOUD_SOURCE_CHANNEL` | `101` | 渠道号。App 13.4.1 在云盘里上报 `10104` |
 | `MCLOUD_H5_VERSION` | `2.4.2` | `versionInfo.h5Version`。App 13.4.1 内嵌 `3.5.0` |
 | `MCLOUD_PERSONAL_BASE` | `https://personal-kd-njs.yun.139.com` | 个人云盘，用于附件上传 |
+| `MCLOUD_HEAD_TIMEOUT_MS` | `30000` | 上游响应头超时。超时回 504 |
+| `MCLOUD_BODY_IDLE_MS` | `60000` | 正文空闲超时。只有真实 `data:` 帧续期，心跳不续期 |
+| `MCLOUD_THINKING` | `0` | 深度思考默认关。设 `1` 打开 |
+| `MCLOUD_WEB_SEARCH` | `0` | 联网搜索默认关。设 `1` 打开 |
 
 ## 十五、网页登录实测（2026-12-01，Chrome 158 on Windows）
 
