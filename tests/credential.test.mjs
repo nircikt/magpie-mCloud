@@ -49,6 +49,13 @@ test("令牌里的 13 位时间戳当到期时间", () => {
   assert.equal(parsedCredential.prefix, "pc")
 })
 
+test("多个时间戳取最后一个作为到期时间", () => {
+  const issuedAt = Date.UTC(2026, 0, 1)
+  const expiresAt = Date.UTC(2027, 0, 2)
+  const parsedCredential = parseBasic("Basic " + Buffer.from(`pc:13900139000:tok|${issuedAt}|${expiresAt}`).toString("base64"))
+  assert.equal(parsedCredential.expiresAt, new Date(expiresAt).toISOString())
+})
+
 test("没有时间戳 → 到期时间未知", () => {
   assert.equal(parseBasic(BASIC).expiresAt, null)
   assert.equal(isExpired(parseBasic(BASIC)), false, "不知道就别判过期")

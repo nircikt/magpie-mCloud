@@ -79,18 +79,21 @@ export function bodyIdleMs() {
   return positiveMs(process.env.MCLOUD_BODY_IDLE_MS, 60_000)
 }
 
-export async function readSse(body, onPayload, { idleMs = bodyIdleMs() } = {}) {
+export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinishPayload = () => false } = {}) {
   if (!body) return
   const reader = body.getReader()
   const textDecoder = new TextDecoder()
   let lineBuffer = ""
+  let finished = false
   let idleDeadline = Date.now() + idleMs
   const idleError = () =>
     new UpstreamError(`上游正文空闲超过 ${idleMs} 毫秒：没有新的 data 帧`, { status: 504, code: "upstream_timeout" })
   const handleLine = (line) => {
     const trimmedLine = line.trim()
     if (!trimmedLine.startsWith("data:")) return
-    onPayload(trimmedLine.slice(5).trim())
+    const framePayload = trimmedLine.slice(5).trim()
+    onPayload(framePayload)
+    if (isFinishPayload(framePayload)) finished = true
   }
   for (;;) {
     const remainingTime = idleDeadline - Date.now()
@@ -117,7 +120,12 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs() } = {}) {
     if (/(?:^|\n)data:/.test(lineBuffer)) idleDeadline = Date.now() + idleMs
     const lines = lineBuffer.split(/\r?\n/)
     lineBuffer = lines.pop() ?? ""
-    for (const line of lines) handleLine(line)
+    for (const line of lines) {
+      handleLine(line)
+      if (finished) break
+    }
+    if (finished) break
   }
-  if (lineBuffer.trim()) handleLine(lineBuffer)
+  if (!finished && lineBuffer.trim()) handleLine(lineBuffer)
+  if (finished) reader.cancel().catch(() => {})
 }

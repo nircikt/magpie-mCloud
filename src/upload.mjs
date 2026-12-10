@@ -115,7 +115,7 @@ export async function uploadToCloud({
       fetchImpl,
       signal,
       body: { fileId, uploadId, contentHash, contentHashAlgorithm: "sha256", size: fileSize },
-    }).catch(() => {})
+    })
   }
 
   const uploadResult = { fileId, name: fileName, size: fileSize, rapid: rapidUpload }

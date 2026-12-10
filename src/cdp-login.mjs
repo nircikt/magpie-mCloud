@@ -298,7 +298,10 @@ function connect(url, onEvent) {
           }),
         close: () => {
           clearTimeout(connectionTimer)
-          for (const pendingCall of pendingCalls.values()) clearTimeout(pendingCall.callTimer)
+          for (const pendingCall of pendingCalls.values()) {
+            clearTimeout(pendingCall.callTimer)
+            pendingCall.rejectCall(new Error("CDP 连接已关闭"))
+          }
           pendingCalls.clear()
           try {
             websocketClient.close()

@@ -235,6 +235,45 @@ test("工具往返：第一轮吐调用，第二轮拿结果给答案", async ()
   assert.match(fakeUpstream.chats().at(-1).body.dialogueInput.dialogue, /hello/)
 })
 
+test("取消：空响应重试的等待也能被 abort 打断", async () => {
+  sse((_requestBody, _requestObject, responseObject) => {
+    responseObject.write(frame("", { finishReason: "stop" }))
+  })
+  const abortController = new AbortController()
+  const turnPromise = runTurn({ authorization: TOKEN, userId: "u1", messages: USER_MESSAGES, signal: abortController.signal })
+  setTimeout(() => abortController.abort(), 50)
+  await assert.rejects(turnPromise, (caughtError) => caughtError.name === "AbortError")
+})
+
+test("只有思考没有正文时不触发空响应重试", async () => {
+  const callsBefore = fakeUpstream.chats().length
+  sse((_requestBody, _requestObject, responseObject) => {
+    responseObject.write(frame("", { reasoningContent: "只有思考", finishReason: "stop" }))
+  })
+  const turnResult = await runTurn({ authorization: TOKEN, userId: "u1", messages: USER_MESSAGES })
+  assert.equal(turnResult.text, "")
+  assert.equal(turnResult.reasoning, "只有思考")
+  assert.equal(fakeUpstream.chats().length - callsBefore, 1)
+})
+
+test("长历史：超过默认预算时自动扩到上限，不丢前文", async () => {
+  sse((_requestBody, _requestObject, responseObject) => {
+    responseObject.write(frame("7391", { finishReason: "stop" }))
+  })
+  const longHistory = "前情".repeat(9000)
+  const turnResult = await runTurn({
+    authorization: TOKEN,
+    userId: "u1",
+    messages: [
+      { role: "user", content: longHistory },
+      { role: "assistant", content: "记住了" },
+      { role: "user", content: "只回答数字：7391" },
+    ],
+  })
+  assert.ok(turnResult.budget > 14000, "长历史应扩大预算")
+  assert.ok(turnResult.dialogue.startsWith("用户：前情"), "最早的历史不能被整段丢掉")
+})
+
 test("取消：AbortSignal 一 abort，请求就断", async () => {
   fakeUpstream.setChatHandler(async (_requestBody, _requestObject, responseObject) => {
     responseObject.writeHead(200, { "content-type": "text/event-stream" })

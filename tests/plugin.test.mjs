@@ -401,6 +401,125 @@ test("模型条目：两种工具声明位置都写对，输出五类布尔齐�
   assert.deepEqual(modelEntry.capabilities.output, { text: true, image: false, audio: false, video: false, pdf: false })
 })
 
+test("端到端：流式纯卡片回 400，且只打一次上游", async () => {
+  let chatCalls = 0
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    chatCalls++
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(
+      `data: ${JSON.stringify({
+        success: true,
+        data: { flowResult: { outContent: "", finishReason: "stop" }, leadCopy: { promptCopy: "为您推荐以下功能" } },
+      })}\n\n`,
+    )
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "huoshan_deepseek_v4_1_flash", stream: true, messages: [{ role: "user", content: "hi" }] }),
+  })
+  assert.equal(fetchResponse.status, 400)
+  const errorBody = await fetchResponse.json()
+  assert.equal(errorBody.error.code, "invalid_request")
+  assert.equal(chatCalls, 1, "卡片是确定性结果，不该再重试")
+})
+
+test("请求体：null 与空 messages 都回 400，不抛 TypeError", async () => {
+  const loader = await loaderFor()
+  const nullResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "null",
+  })
+  assert.equal(nullResponse.status, 400)
+  assert.equal((await nullResponse.json()).error.code, "invalid_request")
+  const emptyResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "huoshan_deepseek_v4_1_flash", messages: [] }),
+  })
+  assert.equal(emptyResponse.status, 400)
+  assert.equal((await emptyResponse.json()).error.code, "invalid_request")
+})
+
+test("端到端：system 内容为数组时也进 prompt", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(frame("收到", { finishReason: "stop" }))
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "huoshan_deepseek_v4_1_flash",
+      messages: [
+        { role: "system", content: [{ type: "text", text: "系统规则甲" }] },
+        { role: "user", content: "hi" },
+      ],
+    }),
+  })
+  assert.equal(fetchResponse.status, 200)
+  const chatRequest = fakeUpstream.chats().at(-1)
+  assert.match(chatRequest.body.dialogueInput.prompt, /系统规则甲/)
+})
+
+test("端到端：工具标记后的尾段正文不丢", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(frame('<tool_call>{"name":"read","arguments":{"path":"a.txt"}}</tool_call>后置说明', { finishReason: "stop" }))
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "huoshan_deepseek_v4_1_flash",
+      stream: true,
+      messages: [{ role: "user", content: "读 a.txt" }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "read",
+            description: "读文件",
+            parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+          },
+        },
+      ],
+    }),
+  })
+  const rawText = await fetchResponse.text()
+  assert.match(rawText, /后置说明/)
+  assert.match(rawText, /tool_calls/)
+})
+
+test("模型目录：未登录时带 magpie.fellBack 标记", async () => {
+  const models = await hooks.provider.models(undefined, { auth: undefined })
+  assert.equal(models[Symbol.for("magpie.fellBack")], true)
+  assert.match(String(models[Symbol.for("magpie.fellBackWhy")]), /未登录/)
+})
+
+test("额度：上游没给 benefitUsed 时不编造已用量", async () => {
+  const { readTokenBenefit } = await import("../src/usage.mjs")
+  const benefit = await readTokenBenefit({
+    authorization: TOKEN,
+    userId: "u-test-1",
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({ success: true, data: { userAvailableBenefitList: [{ benefitNo: "RHR135", benefitValue: 100 }] } }),
+        { headers: { "content-type": "application/json" } },
+      ),
+  })
+  assert.equal(benefit.granted, 100)
+  assert.equal(benefit.used, undefined)
+  assert.equal(benefit.balance, undefined)
+})
+
 test("端到端：宿主传入 options.fetch 时走宿主实现", async () => {
   let upstreamCalls = 0
   const hostFetch = async (...args) => {

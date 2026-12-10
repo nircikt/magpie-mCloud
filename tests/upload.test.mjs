@@ -26,6 +26,41 @@ test("文件名带内容哈希（避免上游按同名去重把不同图片合�
   assert.equal(uploadName(Buffer.from("x")), uploadName(Buffer.from("x"), ""), "没原名也要稳定")
 })
 
+test("complete 失败不写缓存：下次重试会重新上传", async () => {
+  const authorization = basicToken({ secret: "uploadCompleteFail" })
+  let completeFails = true
+  let createCalls = 0
+  const fetchImpl = async (urlText, requestOptions = {}) => {
+    const urlPath = new URL(urlText).pathname
+    if (urlPath.endsWith("/hcy/file/create")) {
+      createCalls++
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { fileId: "f-complete-fail", uploadId: "u-1", partInfos: [{ uploadUrl: "http://127.0.0.1:1/put/part" }] },
+        }),
+        { headers: { "content-type": "application/json" } },
+      )
+    }
+    if (requestOptions.method === "PUT") return new Response("", { status: 200 })
+    if (urlPath.endsWith("/hcy/file/complete")) {
+      if (completeFails) {
+        return new Response(JSON.stringify({ success: false, message: "complete 挂了" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      return new Response(JSON.stringify({ success: true, data: {} }), { headers: { "content-type": "application/json" } })
+    }
+    throw new Error(`unexpected url ${urlText}`)
+  }
+  await assert.rejects(() => uploadToCloud({ authorization, buffer: PNG, mime: "image/png", fetchImpl }))
+  completeFails = false
+  const retryResult = await uploadToCloud({ authorization, buffer: PNG, mime: "image/png", fetchImpl })
+  assert.equal(retryResult.fileId, "f-complete-fail")
+  assert.equal(createCalls, 2, "失败后不能命中上传缓存")
+})
+
 test("data: URL 拆得对", () => {
   const decodedImage = dataUrlToBuffer("data:image/png;base64," + PNG.toString("base64"))
   assert.equal(decodedImage.mime, "image/png")

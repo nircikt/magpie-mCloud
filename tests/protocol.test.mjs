@@ -104,6 +104,32 @@ test("readSse 跨 chunk 拼装中的 data 帧继续续期", async () => {
   assert.deepEqual(receivedPayloads, ['{"a":1}'])
 })
 
+test("readSse 收到收尾帧就停，并取消底层流", async () => {
+  const textEncoder = new TextEncoder()
+  const receivedPayloads = []
+  let streamCancelled = false
+  const responseBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(textEncoder.encode("data: STOP\n\n"))
+      setTimeout(() => {
+        try {
+          controller.enqueue(textEncoder.encode("data: LATE\n\n"))
+        } catch {}
+      }, 10)
+    },
+    cancel() {
+      streamCancelled = true
+    },
+  })
+  await readSse(responseBody, (ssePayload) => receivedPayloads.push(ssePayload), {
+    idleMs: 1000,
+    isFinishPayload: (ssePayload) => ssePayload === "STOP",
+  })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  assert.deepEqual(receivedPayloads, ["STOP"])
+  assert.equal(streamCancelled, true)
+})
+
 test("readSse 只收 keepalive 时按正文空闲超时", async () => {
   const textEncoder = new TextEncoder()
   let keepaliveTimer

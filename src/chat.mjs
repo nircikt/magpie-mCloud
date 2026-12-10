@@ -1,12 +1,31 @@
 import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
-import { DEFAULT_BUDGET, buildDialogue, buildSystemPrompt } from "./prompt.mjs"
+import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt } from "./prompt.mjs"
 import { OVER_LIMIT_CODE, appendDelta, parseFrame, readSse } from "./protocol.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
 
 const EMPTY_RETRY_DELAYS_MS = [600, 1500]
 
-function sleepBeforeEmptyRetry(retryIndex) {
-  return new Promise((resolve) => setTimeout(resolve, EMPTY_RETRY_DELAYS_MS[retryIndex - 1] || 1500))
+function sleepBeforeEmptyRetry(retryIndex, signal) {
+  const delayMs = EMPTY_RETRY_DELAYS_MS[retryIndex - 1] || 1500
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      const abortedError = new Error("请求已取消")
+      abortedError.name = "AbortError"
+      reject(abortedError)
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(retryTimer)
+      const abortedError = new Error("请求已取消")
+      abortedError.name = "AbortError"
+      reject(abortedError)
+    }
+    const retryTimer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort)
+      resolve()
+    }, delayMs)
+    signal?.addEventListener("abort", onAbort, { once: true })
+  })
 }
 
 const HELD_OUTPUT_LIMIT = 64
@@ -62,7 +81,9 @@ export async function runTurn(opts) {
     onReasoning = () => {},
   } = opts
 
-  let budget = Number(opts.budget) || DEFAULT_BUDGET
+  const requestedBudget = Number(opts.budget)
+  const fullDialogueLength = buildDialogue(messages, { budget: Number.POSITIVE_INFINITY }).length
+  let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogueLength))
   let reminderUsed = false
   let emptyRetryCount = 0
   const maxRetry = 2
@@ -100,11 +121,13 @@ export async function runTurn(opts) {
     let code = ""
     let model = ""
     let emitted = false
+    let streamedText = ""
     let card = false
     let heldOutput = ""
 
     const flushHeldOutput = () => {
       if (!heldOutput) return
+      streamedText += heldOutput
       onDelta(heldOutput)
       emitted = true
       heldOutput = ""
@@ -129,6 +152,7 @@ export async function runTurn(opts) {
         if (deltaText) {
           if (!holdsToolOutput) {
             emitted = true
+            streamedText += deltaText
             onDelta(deltaText)
           } else {
             heldOutput += deltaText
@@ -136,9 +160,9 @@ export async function runTurn(opts) {
           }
         }
       }
-    })
+    }, { isFinishPayload: (framePayload) => parseFrame(framePayload).done === true })
 
-    if (error && code === OVER_LIMIT_CODE && !emitted && attempt < maxRetry && budget > 2000) {
+    if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && attempt < maxRetry && budget > 2000) {
       budget = Math.max(2000, Math.floor(budget / 2))
       continue
     }
@@ -155,6 +179,8 @@ export async function runTurn(opts) {
       calls.length === 0 &&
       !reminderUsed &&
       !emitted &&
+      !card &&
+      !reasoning.trim() &&
       (heldOutput === "" || heldLooksBroken || !text.trim())
 
     if (needsReminder) {
@@ -162,9 +188,9 @@ export async function runTurn(opts) {
       continue
     }
 
-    if (!error && !emitted && !text.trim() && calls.length === 0 && emptyRetryCount < 2) {
+    if (!error && !emitted && !card && !reasoning.trim() && !text.trim() && calls.length === 0 && emptyRetryCount < 2) {
       emptyRetryCount++
-      await sleepBeforeEmptyRetry(emptyRetryCount)
+      await sleepBeforeEmptyRetry(emptyRetryCount, signal)
       continue
     }
 
@@ -181,6 +207,8 @@ export async function runTurn(opts) {
       rejected,
       budget,
       promptText,
+      dialogue,
+      streamedText,
     }
   }
 }

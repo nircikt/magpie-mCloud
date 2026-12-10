@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { ensureModel, modelSwitchNeeded, runAccountExclusive } from "../src/account.mjs"
+import { accountModels, ensureModel, modelSwitchNeeded, runAccountExclusive } from "../src/account.mjs"
 
 test("并发：同一账号的任务按提交顺序执行，不交叉", async () => {
   const order = []
@@ -33,6 +33,28 @@ test("并发：不同账号互不排队", async () => {
   }
   await Promise.all([runAccountExclusive("Basic token-a", slowTask), runAccountExclusive("Basic token-b", fastTask)])
   assert.ok(order.indexOf("乙:结束") < order.indexOf("甲:结束"), "不同账号不该互相等")
+})
+
+test("切模型：重新拉账号配置不会把已切模型改回默认", async () => {
+  const fetchImpl = async (url) => {
+    if (String(url).includes("/user/getUser")) {
+      return new Response(JSON.stringify({ success: true, data: { userDomainId: "user-refetch" } }), { status: 200 })
+    }
+    if (String(url).includes("/config/get")) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { modelList: [{ modelType: "model-a", description: "A", defaultMode: 1 }] },
+        }),
+        { status: 200 },
+      )
+    }
+    return new Response(JSON.stringify({ success: true, data: {} }), { status: 200 })
+  }
+  const authorization = "Basic token-refetch-test"
+  await ensureModel({ authorization, modelType: "model-b", fetchImpl })
+  await accountModels({ authorization, fetchImpl })
+  assert.equal(modelSwitchNeeded({ authorization, modelType: "model-b" }), false)
 })
 
 test("切模型：没切过算需要切，切完算不需要，空模型不排队", async () => {

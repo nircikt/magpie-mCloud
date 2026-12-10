@@ -49,7 +49,6 @@ export async function ensureModel({ authorization, modelType, fetchImpl = resolv
   const userId = await ensureUserId({ authorization, fetchImpl, signal })
   await switchModel({ authorization, userId, modelType, fetchImpl, signal })
   storeCacheRecord(lastModelType, cacheKey, modelType)
-  configCache.delete(cacheKey)
 }
 
 export async function accountModels({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
@@ -73,7 +72,7 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
   if (!models.length) throw new UpstreamError("账号没有可用模型（权益可能没开通）", { status: 502 })
 
   const currentModel = models.find((modelItem) => modelItem.current)
-  if (currentModel) storeCacheRecord(lastModelType, cacheKey, currentModel.code)
+  if (currentModel && recallCacheRecord(lastModelType, cacheKey) === undefined) storeCacheRecord(lastModelType, cacheKey, currentModel.code)
 
   storeCacheRecord(configCache, cacheKey, models)
   return models

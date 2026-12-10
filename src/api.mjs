@@ -50,13 +50,31 @@ export class UpstreamError extends Error {
 }
 
 export async function postJson(url, { authorization, body, version = "v2", fetchImpl = resolveFetch(), signal } = {}) {
-  const httpResponse = await fetchImpl(url, {
-    method: "POST",
-    headers: requestHeaders({ authorization, version }),
-    body: JSON.stringify(body ?? {}),
-    signal,
-  })
-  const responseText = await httpResponse.text()
+  const timeoutController = new AbortController()
+  const timeoutHandle = setTimeout(() => timeoutController.abort(), headTimeoutMs())
+  const onOuterAbort = () => timeoutController.abort()
+  if (signal?.aborted) timeoutController.abort()
+  else signal?.addEventListener("abort", onOuterAbort, { once: true })
+  const combinedSignal = timeoutController.signal
+  let httpResponse
+  let responseText = ""
+  try {
+    httpResponse = await fetchImpl(url, {
+      method: "POST",
+      headers: requestHeaders({ authorization, version }),
+      body: JSON.stringify(body ?? {}),
+      signal: combinedSignal,
+    })
+    responseText = await httpResponse.text()
+  } catch (requestError) {
+    if (timeoutController.signal.aborted && !signal?.aborted) {
+      throw new UpstreamError(`请求超时（${headTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
+    }
+    throw requestError
+  } finally {
+    clearTimeout(timeoutHandle)
+    signal?.removeEventListener("abort", onOuterAbort)
+  }
   let parsedJson = null
   try {
     parsedJson = JSON.parse(responseText)

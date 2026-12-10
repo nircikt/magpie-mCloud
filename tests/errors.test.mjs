@@ -90,6 +90,14 @@ test("jsonError / notImplemented 形状正确", async () => {
   assert.match((await bodyOf(unsupportedResponse)).error.message, /只提供/)
 })
 
+test("图片分辨率过小 → 400，不当 502 重试", () => {
+  const responseObject = errorResponse({ message: "图片分辨率过小，无法处理", status: 502, code: "upstream_error" })
+  assert.equal(responseObject.status, 400)
+  return responseObject.json().then((bodyObject) => {
+    assert.equal(bodyObject.error.code, "invalid_request")
+  })
+})
+
 test("图片格式不支持 → 400，交给用户换图，不当 502", () => {
   const responseObject = errorResponse({ message: "当前图片格式不支持处理，请重新选择图片", status: 502, code: "upstream_error" })
   assert.equal(responseObject.status, 400)

@@ -1,5 +1,28 @@
 # CHANGELOG
 
+## 0.3.2 — 2026-12-10
+
+三次全量自检的修正。172 条测试通过，`node tools/check.mjs` 全过。
+
+- **长历史不再被 14k 字符预算整段丢掉**。此前 `buildDialogue` 固定 14,000 字符，长对话会直接裁掉最早的用户消息。现在先量完整历史长度，短对话仍走 14,000；长对话自动扩到 30,000 上限，再按上游 `10030301` 减半重试。实测两轮历史、工具结果历史、同 sessionId 续问均能答对。
+- **流式纯卡片也回 400**。0.3.1 只修了非流式分支；流式分支仍回 502，宿主会重试。现在两条分支都回 400 `invalid_request`，且卡片不触发空响应重试。
+- **请求体防御**。`null`、数组、空 `messages` 回 400，不再抛 TypeError。
+- **system 数组内容进 prompt**。此前 `String(content)` 把 `[{type:"text",text:"..."}]` 变成 `[object Object]`。现在走 `contentToText`。
+- **流式工具标记后的尾段正文不丢**。此前只发已流出的正文，`extractToolCalls` 剩下的后置说明被吞。现在补发差量。
+- **usage 计入完整 dialogue**。此前 prompt_tokens 只算 system+tool manual，不算对话历史。
+- **SSE 收尾帧提前退出**。收到 `[DONE]` / `finishReason:"stop"` / `isTypeWriteEnd` 后停止读流并 cancel 底层 reader，不再等上游关连接。
+- **postJson 也有响应头超时**。`getUser`、切模型、权益、上传 create/complete 此前无头超时，挂死会拖住整轮。现在统一 `MCLOUD_HEAD_TIMEOUT_MS`，超时回 504，外层取消优先。
+- **空响应重试可被 abort 打断**。此前 600/1500ms 等待不响应取消；现在立即抛 AbortError。只有思考、没有正文时不再误判为空响应重试。
+- **切模型缓存不被账号配置刷新覆盖**。此前重新拉 `config/get` 会把 `lastModelType` 改回默认模型，导致下一轮重复切模型。现在只在没有显式切换记录时写默认模型。
+- **上传 complete 失败不写缓存**。此前 `.catch(()=>{})` 吞掉失败，坏 fileId 被缓存 6 小时。现在失败向上抛，下次重新上传。
+- **图片分辨率过小回 400**。错误文案映射补 `分辨率过小/太低/过低`，不再当 502 重试。
+- **额度缺字段不编造**。上游没给 `benefitUsed` 时省略 `used/amount`，不再显示已用 0。
+- **令牌到期取最后一个时间戳**。多段 13 位时间戳不再误用签发时间。
+- **工具参数 type 数组**。JSON Schema `type:["string","null"]` 不再误拒。
+- **工具标记内嵌 `</tool_call>` 不截断**。参数文本里出现闭合标记时，继续找真正可解析的闭合位置。
+- **模型目录回落带契约标记**。未登录或账号目录失败时，静态目录带 `Symbol.for("magpie.fellBack")` 与原因。
+- **CDP close 拒绝挂起调用**。此前只清 pendingCalls，不 reject，调用方可能永久等待。
+
 ## 0.3.1 — 2026-12-10
 
 二次全量自检的修正。155 条测试通过，`node tools/check.mjs` 全过。

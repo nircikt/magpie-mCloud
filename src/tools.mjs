@@ -100,20 +100,29 @@ export function extractToolCalls(text, tools) {
   const rejected = []
   const strippedText = sourceText.replace(WRAPPER_RE, "")
 
-  const callPattern = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g
-  let patternMatch
-  while ((patternMatch = callPattern.exec(strippedText))) {
-    const markerBody = patternMatch[1].trim()
+  const openPattern = /<tool_call>/g
+  let openMatch
+  while ((openMatch = openPattern.exec(strippedText))) {
+    const markerStart = openMatch.index + openMatch[0].length
+    let searchIndex = markerStart
+    let markerBody = ""
     let parsedCall = null
-    try {
-      parsedCall = JSON.parse(markerBody)
-    } catch {
-      const innerJson = markerBody.match(/\{[\s\S]*\}/)
-      if (innerJson) {
-        try {
-          parsedCall = JSON.parse(innerJson[0])
-        } catch {}
+    for (;;) {
+      const markerEnd = strippedText.indexOf("</tool_call>", searchIndex)
+      if (markerEnd < 0) break
+      markerBody = strippedText.slice(markerStart, markerEnd).trim()
+      try {
+        parsedCall = JSON.parse(markerBody)
+      } catch {
+        const innerJson = markerBody.match(/\{[\s\S]*\}/)
+        if (innerJson) {
+          try {
+            parsedCall = JSON.parse(innerJson[0])
+          } catch {}
+        }
       }
+      if (parsedCall && typeof parsedCall === "object") break
+      searchIndex = markerEnd + 1
     }
     if (!parsedCall || typeof parsedCall !== "object") {
       rejected.push(markerBody.slice(0, 120))
@@ -168,19 +177,19 @@ export function validateArguments(argsJson, tools, name) {
   }
   for (const [propertyKey, propertySchema] of Object.entries(parameterSchema.properties || {})) {
     if (argumentObject[propertyKey] === undefined || !propertySchema || !propertySchema.type) continue
-    const declaredType = String(propertySchema.type)
+    const declaredTypes = Array.isArray(propertySchema.type)
+      ? propertySchema.type.map((typeEntry) => String(typeEntry))
+      : [String(propertySchema.type)]
     const actualType = Array.isArray(argumentObject[propertyKey])
       ? "array"
       : argumentObject[propertyKey] === null
         ? "null"
         : typeof argumentObject[propertyKey]
     const typeMatches =
-      declaredType === actualType ||
-      (declaredType === "number" && actualType === "number") ||
-      (declaredType === "integer" && actualType === "number" && Number.isInteger(argumentObject[propertyKey])) ||
-      (declaredType === "object" && actualType === "object") ||
-      (declaredType === "string" && actualType === "string")
-    if (!typeMatches) return `参数 ${propertyKey} 应为 ${declaredType}，实际是 ${actualType}`
+      declaredTypes.includes(actualType) ||
+      (declaredTypes.includes("number") && actualType === "number") ||
+      (declaredTypes.includes("integer") && actualType === "number" && Number.isInteger(argumentObject[propertyKey]))
+    if (!typeMatches) return `参数 ${propertyKey} 应为 ${declaredTypes.join(" 或 ")}，实际是 ${actualType}`
   }
   return ""
 }

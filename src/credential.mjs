@@ -15,11 +15,14 @@ function base64Decode(text) {
 }
 
 function expiryFromToken(token) {
-  for (const segment of String(token).split(/[|,;]/)) {
-    if (/^\d{13}$/.test(segment.trim())) {
-      const epochMillis = Number(segment.trim())
-      if (epochMillis > Date.UTC(2015, 0, 1) && epochMillis < Date.UTC(2100, 0, 1)) return new Date(epochMillis).toISOString()
-    }
+  const timestampSegments = String(token)
+    .split(/[|,;]/)
+    .map((segment) => segment.trim())
+    .filter((segment) => /^\d{13}$/.test(segment))
+  const lastTimestamp = timestampSegments.at(-1)
+  if (lastTimestamp) {
+    const epochMillis = Number(lastTimestamp)
+    if (epochMillis > Date.UTC(2015, 0, 1) && epochMillis < Date.UTC(2100, 0, 1)) return new Date(epochMillis).toISOString()
   }
   return null
 }

@@ -37,6 +37,14 @@ export async function readTokenBenefit({ authorization, userId, fetchImpl = reso
   if (!matchingBenefit) throw new Error("权益接口没返回 RHR135 这一项")
 
   const granted = Number(matchingBenefit.benefitValue) || 0
-  const used = Number(matchingBenefit.benefitUsed) || 0
-  return { granted, used, balance: Math.max(0, granted - used), source: "queryAvailableBenefitV2" }
+  const reportedUsed = Number(matchingBenefit.benefitUsed)
+  const used = Number.isFinite(reportedUsed) && reportedUsed >= 0 ? reportedUsed : undefined
+  const reportedBalance = Number(matchingBenefit.benefitBalance)
+  const balance = Number.isFinite(reportedBalance) && reportedBalance >= 0 ? reportedBalance : undefined
+  return {
+    granted,
+    used,
+    balance: balance ?? (used === undefined ? undefined : Math.max(0, granted - used)),
+    source: "queryAvailableBenefitV2",
+  }
 }

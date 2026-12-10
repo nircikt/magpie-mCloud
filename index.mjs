@@ -13,6 +13,7 @@ import { accountLabel, isExpired, maskPhone, normalizeCredential } from "./src/c
 import { CODES, errorResponse, jsonError, notImplemented, signInRequired } from "./src/errors.mjs"
 import { ICON } from "./src/icon.mjs"
 import { PROVIDER, PROVIDER_NAME, fallbackModels, fromAccountConfig } from "./src/models.mjs"
+import { contentToText } from "./src/prompt.mjs"
 import { createQrLoginMethod } from "./src/qr-login.mjs"
 import { createSmsLoginMethod } from "./src/sms-login.mjs"
 import { formatTokens, readTokenBenefit } from "./src/usage.mjs"
@@ -168,8 +169,17 @@ async function modelSupportsThinking({ authorization, modelType, signal }) {
   return matchingModel ? matchingModel.thinking !== false : true
 }
 
+function fallbackCatalog(reason) {
+  const catalog = fallbackModels()
+  try {
+    catalog[Symbol.for("magpie.fellBack")] = true
+    catalog[Symbol.for("magpie.fellBackWhy")] = reason
+  } catch {}
+  return catalog
+}
+
 function usageOf(turnResult) {
-  const promptTokens = estimateTokens(turnResult.promptText)
+  const promptTokens = estimateTokens(turnResult.promptText) + estimateTokens(turnResult.dialogue)
   const completionTokens = estimateTokens(turnResult.text) + estimateTokens(turnResult.reasoning)
   return {
     prompt_tokens: promptTokens,
@@ -199,7 +209,7 @@ function thinkingEnabled({ env = process.env, body = {} } = {}) {
 }
 
 function turnErrorResponse(turnResult) {
-  return errorResponse({ message: turnResult.error, code: turnResult.code, status: 502 })
+  return errorResponse({ message: turnResult.error, code: turnResult.code })
 }
 
 function attachmentFailure(attachmentError) {
@@ -297,12 +307,12 @@ export const LingxiPlugin = async (_input, options) => {
               validate: (value) => (normalizeCredential(value).ok ? undefined : "认不出这是令牌：需要整条 Basic … 或 手机号:令牌"),
             },
           ],
-          async authorize(inputs) {
+          async authorize(inputs, { signal } = {}) {
             const pastedText = String(inputs?.token || "")
             const normalizedCredential = normalizeCredential(pastedText)
             if (!normalizedCredential.ok) return { type: "failed", error: normalizedCredential.message }
             try {
-              const userId = await fetchUserId({ authorization: normalizedCredential.credential.authorization })
+              const userId = await fetchUserId({ authorization: normalizedCredential.credential.authorization, signal })
               return pastedTokenSuccess(pastedText, userId)
             } catch (verifyError) {
               return {
@@ -368,6 +378,13 @@ export const LingxiPlugin = async (_input, options) => {
               return jsonError(400, "请求体不是合法 JSON", CODES.invalidRequest)
             }
 
+            if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+              return jsonError(400, "请求体必须是 JSON 对象", CODES.invalidRequest)
+            }
+            if (!Array.isArray(parsedBody.messages) || !parsedBody.messages.length) {
+              return jsonError(400, "请求体至少要有一条消息", CODES.invalidRequest)
+            }
+
             const wantsStream = parsedBody.stream !== false
             const modelId = String(parsedBody.model ?? "")
             const tools = Array.isArray(parsedBody.tools) ? parsedBody.tools : []
@@ -421,7 +438,7 @@ export const LingxiPlugin = async (_input, options) => {
                 attachment,
                 system: (parsedBody.messages || [])
                   .filter((messageEntry) => messageEntry?.role === "system")
-                  .map((messageEntry) => String(messageEntry.content ?? ""))
+                  .map((messageEntry) => contentToText(messageEntry.content))
                   .join("\n\n"),
                 thinking:
                   thinkingEnabled({ body: parsedBody }) &&
@@ -546,9 +563,9 @@ export const LingxiPlugin = async (_input, options) => {
               if (earlyResult.error) return turnErrorResponse(earlyResult)
               if (earlyResult.card && !earlyResult.text) {
                 return jsonError(
-                  502,
+                  400,
                   "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
-                  CODES.upstreamError,
+                  CODES.invalidRequest,
                 )
               }
               if (!String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length) {
@@ -605,6 +622,11 @@ export const LingxiPlugin = async (_input, options) => {
                         }),
                       ),
                     )
+                    const streamedText = String(turnResult.streamedText || "")
+                    const resultText = String(turnResult.text || "")
+                    if (resultText && (!streamedText || resultText.startsWith(streamedText)) && resultText.length > streamedText.length) {
+                      send(chunkFrame({ content: resultText.slice(streamedText.length) }))
+                    }
                     send(chunkFrame({}, turnResult.toolCalls.length ? "tool_calls" : "stop"))
                     send({
                       id: messageId,
@@ -639,7 +661,7 @@ export const LingxiPlugin = async (_input, options) => {
         }
       },
 
-      async usage(getAuth) {
+      async usage(getAuth, { signal } = {}) {
         const credentialState = credentialOf(await getAuth())
         if (!credentialState.ok) {
           const failureText = await credentialState.response.text().catch(() => "")
@@ -655,14 +677,18 @@ export const LingxiPlugin = async (_input, options) => {
 
         let tokenWindow = null
         try {
-          const userId = await ensureUserId({ authorization: activeCredential.authorization })
-          const tokenBenefit = await readTokenBenefit({ authorization: activeCredential.authorization, userId })
+          const userId = await ensureUserId({ authorization: activeCredential.authorization, signal })
+          const tokenBenefit = await readTokenBenefit({ authorization: activeCredential.authorization, userId, signal })
           if (tokenBenefit.granted > 0) {
-            const usedPercent = Math.round((tokenBenefit.used / tokenBenefit.granted) * 10000) / 100
+            const knownUsed = Number.isFinite(tokenBenefit.used)
             tokenWindow = {
               name: "Token",
-              used: usedPercent,
-              amount: tokenBenefit.used,
+              ...(knownUsed
+                ? {
+                    used: Math.round((tokenBenefit.used / tokenBenefit.granted) * 10000) / 100,
+                    amount: tokenBenefit.used,
+                  }
+                : {}),
               limit: tokenBenefit.granted,
               unit: "Token",
               display: `剩余 ${formatTokens(tokenBenefit.balance)}`,
@@ -686,16 +712,16 @@ export const LingxiPlugin = async (_input, options) => {
 
       async models(_provider, { auth } = {}) {
         const credentialState = credentialOf(auth)
-        if (!credentialState.ok) return fallbackModels()
+        if (!credentialState.ok) return fallbackCatalog("未登录：显示内置模型清单")
         if (isExpired(credentialState.credential)) {
           throw Object.assign(new Error("灵犀令牌已过期：重新登录云盘，粘一条新的 Basic 令牌"), { signIn: "expired" })
         }
         try {
           const models = await accountModels({ authorization: credentialState.credential.authorization })
           const catalog = fromAccountConfig({ models })
-          return Object.keys(catalog).length ? catalog : fallbackModels()
-        } catch {
-          return fallbackModels()
+          return Object.keys(catalog).length ? catalog : fallbackCatalog("账号模型清单为空：显示内置模型清单")
+        } catch (catalogError) {
+          return fallbackCatalog(`账号模型清单读取失败：${String(catalogError?.message || catalogError)}`)
         }
       },
     },

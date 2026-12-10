@@ -103,3 +103,27 @@ test("兼容包裹层 <tool_calls>", () => {
   const { calls } = extractToolCalls('<tool_calls><tool_call>{"name":"read","arguments":{"path":"a"}}</tool_call></tool_calls>', toolDeclarations)
   assert.equal(calls.length, 1)
 })
+
+test("解析：参数文本里出现 </tool_call> 也不截断", () => {
+  const { calls } = extractToolCalls(
+    '<tool_call>{"name":"read","arguments":{"path":"a</tool_call>b"}}</tool_call>',
+    toolDeclarations,
+  )
+  assert.equal(calls.length, 1)
+  assert.deepEqual(JSON.parse(calls[0].arguments), { path: "a</tool_call>b" })
+})
+
+test("参数校验：type 为数组时接受任一声明类型", () => {
+  const nullableToolDeclarations = [
+    {
+      type: "function",
+      function: {
+        name: "read",
+        parameters: { type: "object", properties: { path: { type: ["string", "null"] } }, required: ["path"] },
+      },
+    },
+  ]
+  assert.equal(validateArguments('{"path":"a"}', nullableToolDeclarations, "read"), "")
+  assert.equal(validateArguments('{"path":null}', nullableToolDeclarations, "read"), "")
+  assert.match(validateArguments('{"path":1}', nullableToolDeclarations, "read"), /string 或 null/)
+})
