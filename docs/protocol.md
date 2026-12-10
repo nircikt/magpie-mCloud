@@ -63,6 +63,8 @@ MClaw 帧用 `params.agentType:"mclaw"` 区分。该帧还带 `params.agentId`�
 
 请求体没有模型字段。模型是账号级设置。改模型必须另调 `POST /api/outer/assistant/chat/config`。该请求的字段是 `{userId, sourceChannel, modelType}`。13.4.1 版的 App 已改用 `/api/adapter/assistant/agent/config/set`。
 
+`dialogue` 装整段对话。插件先量完整历史长度。短对话用 14,000 字符预算。长对话自动扩到 30,000 字符上限。上游报 `10030301` 时，插件把预算减半再试。2026-12-11 实测：20,000 字符历史仍能把最早消息里的数字答对，`usage.prompt_tokens=20098`。`sessionId` 留空。插件每轮发送完整 dialogue。上游也支持同 `sessionId` 只发新问题；本插件不依赖这条路径。
+
 ## 三、响应
 
 响应类型是 `text/event-stream`。每行一个 `data: {…}`。
