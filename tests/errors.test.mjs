@@ -73,10 +73,12 @@ test("用户取消 → 499，不算上游故障", async () => {
   assert.equal((await bodyOf(responseObject)).error.code, CODES.requestCancelled)
 })
 
-test("功能推荐卡片 → 502 + 原话", async () => {
+test("功能推荐卡片 → 400 invalid_request，宿主不重试", async () => {
   const responseObject = errorResponse({ message: "上游返回了功能推荐卡片" })
-  assert.equal(responseObject.status, 502)
-  assert.match((await bodyOf(responseObject)).error.message, /推荐卡片/)
+  const errorBody = await bodyOf(responseObject)
+  assert.equal(responseObject.status, 400)
+  assert.equal(errorBody.error.code, CODES.invalidRequest)
+  assert.match(errorBody.error.message, /推荐卡片/)
 })
 
 test("jsonError / notImplemented 形状正确", async () => {

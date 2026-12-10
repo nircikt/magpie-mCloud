@@ -368,7 +368,7 @@ test("package.json：入口、清单、图标与代码里那份一致", () => {
 test("端到端：首字节前失败回真实 401，不吞成 200 SSE", async () => {
   fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
     responseObject.writeHead(200, { "content-type": "text/event-stream" })
-    responseObject.end(`${JSON.stringify({ success: false, code: "01000002", message: "鉴权失败" })}\n`)
+    responseObject.end(`data: ${JSON.stringify({ success: false, code: "01000002", message: "鉴权失败" })}\n\n`)
   })
   const loader = await loaderFor()
   const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {

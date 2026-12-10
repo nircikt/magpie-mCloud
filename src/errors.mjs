@@ -94,7 +94,7 @@ export function errorResponse(err) {
     return jsonError(404, message || "这个模型当前账号用不了：换一个模型再试", CODES.modelNotFound, "model_not_found", KEPT_HEADER)
   }
   if (CARD_TEXT.test(message)) {
-    return jsonError(502, message, CODES.upstreamError, undefined, KEPT_HEADER)
+    return jsonError(400, message, CODES.invalidRequest)
   }
   if (IMAGE_TEXT.test(message)) {
     return jsonError(400, message || "这张图片上游处理不了：换一张再试", CODES.invalidRequest)

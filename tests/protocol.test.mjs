@@ -72,3 +72,59 @@ test("readSse 跨包切帧、丢心跳", async () => {
   await readSse(responseBody, (ssePayload) => receivedPayloads.push(ssePayload))
   assert.deepEqual(receivedPayloads, ['{"a":1}', '{"b":2}', "[DONE]"])
 })
+
+test("readSse 忽略未知字段，只有 data 行续期", async () => {
+  const textEncoder = new TextEncoder()
+  const receivedPayloads = []
+  const responseBody = new ReadableStream({
+    start(controller) {
+      const unknownFields = setInterval(() => controller.enqueue(textEncoder.encode("foo: bar\n\n")), 10)
+      setTimeout(() => controller.enqueue(textEncoder.encode('data: {"a":1}\n\n')), 30)
+      setTimeout(() => {
+        clearInterval(unknownFields)
+        controller.close()
+      }, 45)
+    },
+  })
+  await readSse(responseBody, (ssePayload) => receivedPayloads.push(ssePayload), { idleMs: 90 })
+  assert.deepEqual(receivedPayloads, ['{"a":1}'])
+})
+
+test("readSse 跨 chunk 拼装中的 data 帧继续续期", async () => {
+  const textEncoder = new TextEncoder()
+  const receivedPayloads = []
+  const responseBody = new ReadableStream({
+    start(controller) {
+      controller.enqueue(textEncoder.encode('data: {"a":'))
+      setTimeout(() => controller.enqueue(textEncoder.encode("1}\n\n")), 30)
+      setTimeout(() => controller.close(), 60)
+    },
+  })
+  await readSse(responseBody, (ssePayload) => receivedPayloads.push(ssePayload), { idleMs: 40 })
+  assert.deepEqual(receivedPayloads, ['{"a":1}'])
+})
+
+test("readSse 只收 keepalive 时按正文空闲超时", async () => {
+  const textEncoder = new TextEncoder()
+  let keepaliveTimer
+  const responseBody = new ReadableStream({
+    start(controller) {
+      const sendKeepalive = () => {
+        try {
+          controller.enqueue(textEncoder.encode(": keepalive\n\n"))
+          keepaliveTimer = setTimeout(sendKeepalive, 5)
+        } catch {
+        }
+      }
+      sendKeepalive()
+    },
+  })
+  try {
+    await assert.rejects(
+      () => readSse(responseBody, () => {}, { idleMs: 40 }),
+      (caughtError) => caughtError.status === 504 && caughtError.code === "upstream_timeout",
+    )
+  } finally {
+    clearTimeout(keepaliveTimer)
+  }
+})

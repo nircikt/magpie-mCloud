@@ -447,9 +447,9 @@ export const LingxiPlugin = async (_input, options) => {
                 if (turnResult.error) return turnErrorResponse(turnResult)
                 if (turnResult.card && !turnResult.text) {
                   return jsonError(
-                    502,
+                    400,
                     "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
-                    CODES.upstreamError,
+                    CODES.invalidRequest,
                   )
                 }
                 if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length) {
