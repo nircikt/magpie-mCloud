@@ -343,7 +343,7 @@ function thinkingEnabled({ env = process.env, body = {} } = {}) {
   const configuredValue = String(env.MCLOUD_THINKING ?? "").trim().toLowerCase()
   if (configuredValue === "1" || configuredValue === "true" || configuredValue === "on") return true
   if (configuredValue === "0" || configuredValue === "false" || configuredValue === "off") return false
-  const requestValue = body.thinking ?? body.reasoning?.effort
+  const requestValue = body.thinking ?? body.reasoning?.effort ?? body.reasoning_effort
   if (requestValue === false || requestValue === 0 || requestValue === "0") return false
   if (requestValue === true || requestValue === 1 || requestValue === "1") return true
   if (typeof requestValue !== "string") return false
@@ -505,20 +505,20 @@ export const LingxiPlugin = async (_input, options) => {
             if (bodyText == null && reqInput instanceof Request) bodyText = await reqInput.text()
             if (bodyText instanceof Uint8Array) bodyText = new TextDecoder().decode(bodyText)
             if (typeof bodyText !== "string" || !bodyText.trim()) {
-              return jsonError(400, "请求体为空或不是 JSON 字符串", CODES.invalidRequest)
+              return jsonError(400, "请求体为空或不是 JSON 字符串", CODES.invalidRequest, undefined, KEPT_HEADER)
             }
             let parsedBody
             try {
               parsedBody = JSON.parse(bodyText)
             } catch {
-              return jsonError(400, "请求体不是合法 JSON", CODES.invalidRequest)
+              return jsonError(400, "请求体不是合法 JSON", CODES.invalidRequest, undefined, KEPT_HEADER)
             }
 
             if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
-              return jsonError(400, "请求体必须是 JSON 对象", CODES.invalidRequest)
+              return jsonError(400, "请求体必须是 JSON 对象", CODES.invalidRequest, undefined, KEPT_HEADER)
             }
             if (!Array.isArray(parsedBody.messages) || !parsedBody.messages.length) {
-              return jsonError(400, "请求体至少要有一条消息", CODES.invalidRequest)
+              return jsonError(400, "请求体至少要有一条消息", CODES.invalidRequest, undefined, KEPT_HEADER)
             }
 
             const wantsStream = parsedBody.stream !== false
@@ -634,11 +634,13 @@ export const LingxiPlugin = async (_input, options) => {
               try {
                 const turnResult = await callTurn({})
                 if (turnResult.error) return turnErrorResponse(turnResult)
-                if (turnResult.rejected?.length && turnResult.code !== "upstream_truncated") {
+                if (turnResult.rejected?.length && !turnResult.toolCalls.length && turnResult.code !== "upstream_truncated") {
                   return jsonError(
                     400,
                     `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
                     CODES.invalidRequest,
+                    undefined,
+                    KEPT_HEADER,
                   )
                 }
                 if (turnResult.card && !String(turnResult.text || "").trim()) {
@@ -646,10 +648,12 @@ export const LingxiPlugin = async (_input, options) => {
                     400,
                     "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
                     CODES.invalidRequest,
+                    undefined,
+                    KEPT_HEADER,
                   )
                 }
                 if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length) {
-                  return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent)
+                  return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
                 }
                 return Response.json({
                   id: `chatcmpl-${crypto.randomUUID()}`,
@@ -744,20 +748,24 @@ export const LingxiPlugin = async (_input, options) => {
                 ? errorResponse(turnOutcome.error)
                 : earlyResult.error
                   ? turnErrorResponse(earlyResult)
-                  : earlyResult.rejected?.length && earlyResult.code !== "upstream_truncated"
+                  : earlyResult.rejected?.length && !earlyResult.toolCalls.length && earlyResult.code !== "upstream_truncated"
                     ? jsonError(
                         400,
                         `模型调了客户端没有声明的工具：${earlyResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
                         CODES.invalidRequest,
+                        undefined,
+                        KEPT_HEADER,
                       )
                     : earlyResult.card && !String(earlyResult.text || "").trim()
                     ? jsonError(
                         400,
                         "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
                         CODES.invalidRequest,
+                        undefined,
+                        KEPT_HEADER,
                       )
                     : !String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length
-                      ? jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent)
+                      ? jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
                       : null
               if (earlyResponse) {
                 releaseOuterAbort()
@@ -797,11 +805,13 @@ export const LingxiPlugin = async (_input, options) => {
                       error: { message: turnResult.error },
                     }))
                     send(errorPayload)
-                  } else if (turnResult.rejected?.length && turnResult.code !== "upstream_truncated") {
+                  } else if (turnResult.rejected?.length && !turnResult.toolCalls.length && turnResult.code !== "upstream_truncated") {
                     const rejectedPayload = await jsonError(
                       400,
                       `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
                       CODES.invalidRequest,
+                      undefined,
+                      KEPT_HEADER,
                     )
                       .json()
                       .catch(() => ({ error: { message: "模型调了客户端没有声明的工具", code: CODES.invalidRequest } }))
@@ -811,6 +821,8 @@ export const LingxiPlugin = async (_input, options) => {
                       400,
                       "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
                       CODES.invalidRequest,
+                      undefined,
+                      KEPT_HEADER,
                     )
                       .json()
                       .catch(() => ({ error: { message: "上游返回了推荐卡片", code: CODES.invalidRequest } }))

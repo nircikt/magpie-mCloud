@@ -66,7 +66,7 @@ function leadCopyText(leadCopyValue) {
 function meaningfulErrorMessage(errorText) {
   const trimmedText = typeof errorText === "string" ? errorText.trim() : ""
   if (!trimmedText) return ""
-  return /失败|错误|异常|超时|拒绝|无效|不足|用完|耗尽|额度|权益|余额|频繁|限流|超出|限制|人数较多|繁忙|排队|稍后再试|error|fail|timeout|denied|invalid|quota|limit|rate|busy|queue|overload/i.test(trimmedText) ? trimmedText : ""
+  return /失败|错误|异常|超时|拒绝|无效|不足|用完|耗尽|额度|权益|余额|频繁|限流|超出|限制|人数较多|繁忙|排队|稍后再试|不支持|无法处理|开小差|error|fail|timeout|denied|invalid|quota|limit|rate|busy|queue|overload/i.test(trimmedText) ? trimmedText : ""
 }
 
 export function appendDelta(previousText, deltaChunk) {
@@ -85,16 +85,26 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
   const textDecoder = new TextDecoder()
   let lineBuffer = ""
   let finished = false
+  let pendingDataLines = []
   let idleDeadline = Date.now() + idleMs
   const idleError = () =>
     new UpstreamError(`上游正文空闲超过 ${idleMs} 毫秒：没有新的 data 帧`, { status: 504, code: "upstream_timeout" })
-  const handleLine = (line) => {
-    const trimmedLine = line.trim()
-    if (!trimmedLine.startsWith("data:")) return
-    const framePayload = trimmedLine.slice(5).trim()
+  const flushEvent = () => {
+    if (!pendingDataLines.length) return
+    const framePayload = pendingDataLines.join("\n")
+    pendingDataLines = []
     onPayload(framePayload)
     if (renewsIdle(framePayload)) idleDeadline = Date.now() + idleMs
     if (isFinishPayload(framePayload)) finished = true
+  }
+  const handleLine = (line) => {
+    const trimmedLine = line.trim()
+    if (!trimmedLine) {
+      flushEvent()
+      return
+    }
+    if (!trimmedLine.startsWith("data:")) return
+    pendingDataLines.push(trimmedLine.slice(5).trim())
   }
   for (;;) {
     const remainingTime = idleDeadline - Date.now()
@@ -118,7 +128,7 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
     const { done, value } = readResult
     if (done) break
     lineBuffer += textDecoder.decode(value, { stream: true })
-    const lines = lineBuffer.split(/\r?\n/)
+    const lines = lineBuffer.split(/\r\n|\r|\n/)
     lineBuffer = lines.pop() ?? ""
     if (lineBuffer.trimStart().startsWith("data:")) idleDeadline = Date.now() + idleMs
     for (const line of lines) {
@@ -132,9 +142,10 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
     }
     if (finished) break
   }
-  if (!finished && lineBuffer.trim()) {
+  if (!finished) {
     try {
-      handleLine(lineBuffer)
+      if (lineBuffer.trim()) handleLine(lineBuffer)
+      flushEvent()
     } catch (tailError) {
       reader.cancel().catch(() => {})
       throw tailError

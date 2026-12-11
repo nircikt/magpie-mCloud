@@ -346,7 +346,7 @@ export function parseDevToolsActivePort(portFileText) {
 }
 
 export function pickLoginPageTarget(targetList) {
-  const pageTargets = (targetList || []).filter((targetEntry) => targetEntry.type === "page")
+  const pageTargets = (Array.isArray(targetList) ? targetList : []).filter((targetEntry) => targetEntry.type === "page")
   const loginPageTarget = pageTargets.find((targetEntry) => isMcloudHost(hostOfUrl(targetEntry.url || "")))
   return loginPageTarget || null
 }
@@ -388,7 +388,8 @@ async function liveEndpointOf(profile, fetchImpl) {
 async function listPageTargets(port, fetchImpl) {
   try {
     const targetListResponse = await fetchImpl(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) })
-    return await targetListResponse.json()
+    const parsedTargets = await targetListResponse.json()
+    return Array.isArray(parsedTargets) ? parsedTargets : []
   } catch {
     return []
   }
@@ -778,6 +779,8 @@ export async function startLoginWindow({
     async waitForCredential({ timeoutMs = 300_000, intervalMs = 1500, verify, onProgress, acceptUnverified = true, signal } = {}) {
       const deadline = Date.now() + timeoutMs
       const rejectedCandidateKeys = new Set()
+      const lastVerifyAttemptAt = new Map()
+      const verifyCooldownMs = intervalMs * 4
       let lastFailureReason = "还没读到登录态"
       let lastMaskedPhone = ""
       let missedEndpointProbes = 0
@@ -833,6 +836,9 @@ export async function startLoginWindow({
             return unverifiedCredential
           }
           if (rejectedCandidateKeys.has(candidateEntry.key)) continue
+          const lastAttemptAt = lastVerifyAttemptAt.get(candidateEntry.key) || 0
+          if (Date.now() - lastAttemptAt < verifyCooldownMs) continue
+          lastVerifyAttemptAt.set(candidateEntry.key, Date.now())
           const verificationResult = await verify(candidateEntry.authorization, signal).catch((verifyError) => ({
             ok: false,
             reason: String(verifyError?.message || verifyError),

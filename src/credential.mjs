@@ -38,14 +38,15 @@ function basicPayloadCandidates(text) {
       if (!/^[A-Za-z0-9+/=]+$/.test(nextLine)) break
       joinedPayload += nextLine
     }
-    return joinedPayload === headPayload ? [headPayload] : [joinedPayload, headPayload]
+    return joinedPayload === headPayload ? [headPayload] : [headPayload, joinedPayload]
   }
   return []
 }
 
 function decodeBasicPayload(basicPayload) {
-  if (!basicPayload || basicPayload.length < 16 || basicPayload.length % 4 !== 0) return null
-  const decodedValue = base64Decode(basicPayload)
+  if (!basicPayload || basicPayload.length < 16) return null
+  const paddedPayload = basicPayload + "=".repeat((4 - (basicPayload.length % 4)) % 4)
+  const decodedValue = base64Decode(paddedPayload)
   const parts = decodedValue.split(":")
   if (parts.length < 3) return null
   const [prefix, account, ...rest] = parts
@@ -55,7 +56,7 @@ function decodeBasicPayload(basicPayload) {
     prefix: (prefix || "mobile").toLowerCase(),
     account,
     token,
-    authorization: `Basic ${basicPayload}`,
+    authorization: `Basic ${paddedPayload}`,
     expiresAt: expiryFromToken(token),
   }
 }

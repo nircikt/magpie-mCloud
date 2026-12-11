@@ -2,7 +2,8 @@ export const CLIENT_INFO = "||9|7.18.1|shell|shellVs|visitorId||android 13||||||
 
 export function positiveMs(envValue, fallbackMs) {
   const numericValue = Number(envValue)
-  return Number.isFinite(numericValue) && numericValue > 0 ? numericValue : fallbackMs
+  if (!Number.isFinite(numericValue) || numericValue <= 0) return fallbackMs
+  return Math.min(numericValue, 2_147_483_647)
 }
 
 export function headTimeoutMs() {

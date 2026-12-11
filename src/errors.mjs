@@ -144,9 +144,9 @@ export function errorResponse(err) {
   if (NETWORK_TEXT.test(message)) {
     return jsonError(503, message || "上游网络不通：稍后再试", CODES.upstreamUnavailable, undefined, KEPT_HEADER)
   }
-  if (httpStatus >= 500) return jsonError(httpStatus, message || "上游出错了", CODES.upstreamError, undefined, KEPT_HEADER)
   if (errorCode === "upstream_truncated")
     return jsonError(502, message || "上游提前断开：回答没有收尾。再发一次即可。", CODES.upstreamTruncated, "upstream_error", KEPT_HEADER)
+  if (httpStatus >= 500) return jsonError(httpStatus, message || "上游出错了", CODES.upstreamError, undefined, KEPT_HEADER)
   return jsonError(httpStatus >= 400 ? httpStatus : 502, message, CODES.upstreamError, undefined, KEPT_HEADER)
 }
 

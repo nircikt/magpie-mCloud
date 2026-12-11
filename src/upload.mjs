@@ -129,6 +129,7 @@ export const CHAT_FOLDER = "/AI空间/AI助手/对话文件"
 export const ATTACH = Object.freeze({ image: 3, document: 5 })
 
 const uploadedFileCache = (globalThis.__magpieMcloudUploadCache ??= new Map())
+const inflightUploads = (globalThis.__magpieMcloudUploadInflight ??= new Map())
 const UPLOAD_CACHE_TTL_MS = 6 * 60 * 60 * 1000
 const UPLOAD_CACHE_MAX_ENTRIES = 200
 
@@ -187,7 +188,7 @@ export async function uploadToCloud({
   fetchImpl = resolveFetch(),
   signal,
 } = {}) {
-  if (!fileBuffer || !fileBuffer.length) throw new Error("要上传的文件是空的")
+  if (!fileBuffer || !fileBuffer.length) throw new UpstreamError("要上传的文件是空的", { status: 400 })
   const fileSize = fileBuffer.length
   const contentHash = contentFingerprintOf(fileBuffer)
   const fileName = name || uploadName(fileBuffer, "")
@@ -196,92 +197,103 @@ export async function uploadToCloud({
   const cachedUpload = recallUploadedFile(cacheKey)
   if (cachedUpload) return { fileId: cachedUpload.fileId, name: cachedUpload.name, size: fileSize, rapid: true }
 
-  const createResponse = await withOneRetry(
-    () =>
-      postJson(`${personalBase()}/hcy/file/create`, {
-        authorization,
-        version: "v1",
-        fetchImpl,
-        signal,
-        body: {
-          fileRenameMode: "auto_rename",
-          contentType: mime,
-          type: "file",
-          name: fileName,
-          size: fileSize,
-          contentHashAlgorithm: "sha256",
-          contentHash,
-          parallelUpload: false,
-          partInfos: [{ parallelHashCtx: { partOffset: 0 }, partNumber: 1, partSize: fileSize }],
-          parentPath,
-        },
-      }),
-    { signal, retryWhen: createIsSafeToRetry },
-  )
-  const createData = createResponse.data || {}
-  let fileId = String(createData.fileId || "")
-  let uploadId = String(createData.uploadId || "")
-  const uploadParts = Array.isArray(createData.partInfos) ? createData.partInfos : []
-  const rapidUpload = !!createData.rapidUpload || !!createData.exist
+  const pendingUpload = inflightUploads.get(cacheKey)
+  if (pendingUpload) return pendingUpload
 
-  if (!rapidUpload) {
-    const uploadPart = uploadParts.find((candidatePart) => candidatePart && (candidatePart.uploadUrl || candidatePart.url)) || {}
-    const uploadUrl = String(uploadPart.uploadUrl || uploadPart.url || "")
-    if (!uploadUrl) throw new Error("上传接口没给 uploadUrl（既不是秒传也没有分片地址）")
-    if (!uploadId) uploadId = String(uploadPart.uploadId || createData.uploadId || "")
-    const putContentOnce = async () => {
-      const putController = new AbortController()
-      const putTimer = setTimeout(() => putController.abort(), uploadTimeoutMs())
-      const onPutOuterAbort = () => putController.abort()
-      if (signal?.aborted) putController.abort()
-      else signal?.addEventListener("abort", onPutOuterAbort, { once: true })
-      try {
-        const putResponse = await fetchImpl(uploadUrl, {
-          method: "PUT",
-          headers: { "content-type": mime },
-          body: fileBuffer,
-          signal: putController.signal,
-        })
-        if (!putResponse.ok) {
-          const putErrorText = await putResponse.text().catch(() => "")
-          throw new UpstreamError(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`, {
-            status: putResponse.status,
-            body: putErrorText.slice(0, 2000),
-          })
-        }
-      } catch (putError) {
-        if (putController.signal.aborted && !signal?.aborted) {
-          throw new UpstreamError(`文件内容上传超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
-        }
-        throw putError
-      } finally {
-        clearTimeout(putTimer)
-        signal?.removeEventListener("abort", onPutOuterAbort)
-      }
-    }
-    await withOneRetry(putContentOnce, { signal })
-    if (!fileId) fileId = String(uploadPart.fileId || "")
-  }
-
-  if (!fileId) throw new Error("上传接口没给 fileId")
-
-  if (!rapidUpload) {
-    await withOneRetry(
+  const uploadTask = (async () => {
+    const createResponse = await withOneRetry(
       () =>
-        postJson(`${personalBase()}/hcy/file/complete`, {
+        postJson(`${personalBase()}/hcy/file/create`, {
           authorization,
           version: "v1",
           fetchImpl,
           signal,
-          body: { fileId, uploadId, contentHash, contentHashAlgorithm: "sha256", size: fileSize },
+          body: {
+            fileRenameMode: "auto_rename",
+            contentType: mime,
+            type: "file",
+            name: fileName,
+            size: fileSize,
+            contentHashAlgorithm: "sha256",
+            contentHash,
+            parallelUpload: false,
+            partInfos: [{ parallelHashCtx: { partOffset: 0 }, partNumber: 1, partSize: fileSize }],
+            parentPath,
+          },
         }),
-      { signal },
+      { signal, retryWhen: createIsSafeToRetry },
     )
-  }
+    const createData = createResponse.data || {}
+    let fileId = String(createData.fileId || "")
+    let uploadId = String(createData.uploadId || "")
+    const uploadParts = Array.isArray(createData.partInfos) ? createData.partInfos : []
+    const rapidUpload = !!createData.rapidUpload || !!createData.exist
 
-  const uploadResult = { fileId, name: fileName, size: fileSize, rapid: rapidUpload }
-  rememberUploadedFile(cacheKey, { fileId, name: fileName })
-  return uploadResult
+    if (!rapidUpload) {
+      const uploadPart = uploadParts.find((candidatePart) => candidatePart && (candidatePart.uploadUrl || candidatePart.url)) || {}
+      const uploadUrl = String(uploadPart.uploadUrl || uploadPart.url || "")
+      if (!uploadUrl) throw new Error("上传接口没给 uploadUrl（既不是秒传也没有分片地址）")
+      if (!uploadId) uploadId = String(uploadPart.uploadId || createData.uploadId || "")
+      const putContentOnce = async () => {
+        const putController = new AbortController()
+        const putTimer = setTimeout(() => putController.abort(), uploadTimeoutMs())
+        const onPutOuterAbort = () => putController.abort()
+        if (signal?.aborted) putController.abort()
+        else signal?.addEventListener("abort", onPutOuterAbort, { once: true })
+        try {
+          const putResponse = await fetchImpl(uploadUrl, {
+            method: "PUT",
+            headers: { "content-type": mime },
+            body: fileBuffer,
+            signal: putController.signal,
+          })
+          if (!putResponse.ok) {
+            const putErrorText = await putResponse.text().catch(() => "")
+            throw new UpstreamError(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`, {
+              status: putResponse.status,
+              body: putErrorText.slice(0, 2000),
+            })
+          }
+        } catch (putError) {
+          if (putController.signal.aborted && !signal?.aborted) {
+            throw new UpstreamError(`文件内容上传超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
+          }
+          throw putError
+        } finally {
+          clearTimeout(putTimer)
+          signal?.removeEventListener("abort", onPutOuterAbort)
+        }
+      }
+      await withOneRetry(putContentOnce, { signal })
+      if (!fileId) fileId = String(uploadPart.fileId || "")
+    }
+
+    if (!fileId) throw new Error("上传接口没给 fileId")
+
+    if (!rapidUpload) {
+      await withOneRetry(
+        () =>
+          postJson(`${personalBase()}/hcy/file/complete`, {
+            authorization,
+            version: "v1",
+            fetchImpl,
+            signal,
+            body: { fileId, uploadId, contentHash, contentHashAlgorithm: "sha256", size: fileSize },
+          }),
+        { signal },
+      )
+    }
+
+    const uploadResult = { fileId, name: fileName, size: fileSize, rapid: rapidUpload }
+    rememberUploadedFile(cacheKey, { fileId, name: fileName })
+    return uploadResult
+  })()
+  inflightUploads.set(cacheKey, uploadTask)
+  const forgetInflightUpload = () => {
+    if (inflightUploads.get(cacheKey) === uploadTask) inflightUploads.delete(cacheKey)
+  }
+  uploadTask.then(forgetInflightUpload, forgetInflightUpload)
+  return uploadTask
 }
 
 export function dataUrlToBuffer(url) {

@@ -25,7 +25,8 @@ const { registerLoginFlow, releaseLoginFlow, handOffLoginFlow } = await import("
 test("预算跟随模型的 maxInputLength：9000 不再被 40000 打死", () => {
   assert.equal(budgetForModelInputLimit(0), DEFAULT_BUDGET)
   assert.equal(budgetForModelInputLimit(undefined), DEFAULT_BUDGET)
-  assert.equal(budgetForModelInputLimit(3000), DEFAULT_BUDGET)
+  assert.equal(budgetForModelInputLimit(3000), 2850)
+  assert.equal(budgetForModelInputLimit(1000), 2000)
   assert.equal(budgetForModelInputLimit(9000), 8550)
   assert.equal(budgetForModelInputLimit(40000), 38000)
   assert.equal(budgetForModelInputLimit(800000), HIGHEST_BUDGET)

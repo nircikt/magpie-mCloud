@@ -5,6 +5,7 @@ export function benefitBase() {
 }
 
 export function formatTokens(tokenCount) {
+  if (tokenCount === null || tokenCount === undefined || (typeof tokenCount === "string" && !tokenCount.trim())) return "--"
   const numericValue = Number(tokenCount)
   if (!Number.isFinite(numericValue)) return "--"
   if (Math.abs(numericValue) >= 1e8) {

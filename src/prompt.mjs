@@ -7,7 +7,7 @@ const MODEL_BUDGET_RATIO = 0.95
 
 export function budgetForModelInputLimit(inputLimit) {
   const numericLimit = Number(inputLimit)
-  if (!Number.isFinite(numericLimit) || numericLimit < 4000) return DEFAULT_BUDGET
+  if (!Number.isFinite(numericLimit) || numericLimit <= 0) return DEFAULT_BUDGET
   return Math.max(2000, Math.min(HIGHEST_BUDGET, Math.floor(numericLimit * MODEL_BUDGET_RATIO)))
 }
 
@@ -41,14 +41,14 @@ export function renderMessage(messageRecord) {
   if (role === "user") return text ? `用户：${text}` : ""
   if (role === "assistant") {
     const toolCallNotes = (messageRecord?.tool_calls || []).map((toolCall) => {
-      const toolName = toolCall?.function?.name || ""
-      const rawArguments = toolCall?.function?.arguments
+      const toolName = toolCall?.function?.name || toolCall?.name || ""
+      const rawArguments = toolCall?.function?.arguments ?? toolCall?.arguments
       let parsedArguments = {}
       if (typeof rawArguments === "string" && rawArguments.trim()) {
         try {
           parsedArguments = JSON.parse(rawArguments)
         } catch {
-          parsedArguments = {}
+          parsedArguments = rawArguments
         }
       } else if (rawArguments && typeof rawArguments === "object") {
         parsedArguments = rawArguments
@@ -86,8 +86,10 @@ export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
       messageRecord.role !== "developer",
   )
   const renderedEntries = messageList
-    .map((messageRecord) => renderMessage(messageRecord))
-    .map((messageText, messageIndex) => ({ messageIndex, messageText }))
+    .map((messageRecord) => ({
+      messageRole: String(messageRecord.role || ""),
+      messageText: renderMessage(messageRecord),
+    }))
     .filter((renderedEntry) => renderedEntry.messageText)
   if (!renderedEntries.length) return ""
 
@@ -97,8 +99,30 @@ export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
     totalLength -= keptEntries[0].messageText.length + MESSAGE_SEPARATOR.length
     keptEntries.shift()
   }
+  if (totalLength > budget && keptEntries.length === 1 && keptEntries[0].messageRole !== "user") {
+    const singleEntry = keptEntries[0]
+    const lastUserEntry = renderedEntries.findLast((renderedEntry) => renderedEntry.messageRole === "user")
+    const userPrefix =
+      lastUserEntry && lastUserEntry.messageText.length + MESSAGE_SEPARATOR.length < budget / 2
+        ? lastUserEntry.messageText + MESSAGE_SEPARATOR
+        : ""
+    return userPrefix + truncateOversizedMessage(singleEntry.messageText, budget - userPrefix.length)
+  }
 
   return keptEntries.map((renderedEntry) => renderedEntry.messageText).join(MESSAGE_SEPARATOR)
+}
+
+function truncateOversizedMessage(messageText, budget) {
+  if (messageText.length <= budget) return messageText
+  const noticeFor = (droppedCount) =>
+    `\n…【本条消息过长，中间约 ${droppedCount} 字符被省略，被问到时如实说明缺失】…\n`
+  const reserve = noticeFor(messageText.length).length
+  const allowed = Math.max(0, budget - reserve)
+  const headLength = Math.ceil(allowed * 0.6)
+  const tailLength = allowed - headLength
+  const droppedCount = messageText.length - headLength - tailLength
+  const tailText = tailLength > 0 ? messageText.slice(messageText.length - tailLength) : ""
+  return messageText.slice(0, headLength) + noticeFor(droppedCount) + tailText
 }
 
 export function buildSystemPrompt({ system = "", tools = [] } = {}) {

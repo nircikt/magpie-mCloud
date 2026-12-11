@@ -46,37 +46,40 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
     fetchImpl,
   })
   const contentType = res.headers.get("content-type") || ""
-  if (!res.ok || contentType.includes("application/json") || !res.body) {
-    await res.text().catch(() => "")
-    detachHeadAbort()
-    return ""
-  }
-  let lastPayload = null
-  let lastFrame = { skip: true }
-  let sawError = false
-  const frameOf = (framePayload) => {
-    if (framePayload !== lastPayload) {
-      lastPayload = framePayload
-      lastFrame = parseFrame(framePayload)
+  try {
+    if (!res.ok || contentType.includes("application/json") || !res.body) {
+      await res.text().catch(() => "")
+      return ""
     }
-    return lastFrame
-  }
-  await readSse(
-    res.body,
-    (framePayload) => {
-      const frame = frameOf(framePayload)
-      if (frame.error) sawError = true
-      if (frame.text && !sawError) summaryText += frame.text
-    },
-    {
-      isFinishPayload: (framePayload) => {
-        const finishFrame = frameOf(framePayload)
-        return finishFrame.done === true || !!finishFrame.error
+    let lastPayload = null
+    let lastFrame = { skip: true }
+    let sawError = false
+    const frameOf = (framePayload) => {
+      if (framePayload !== lastPayload) {
+        lastPayload = framePayload
+        lastFrame = parseFrame(framePayload)
+      }
+      return lastFrame
+    }
+    await readSse(
+      res.body,
+      (framePayload) => {
+        const frame = frameOf(framePayload)
+        if (frame.error) sawError = true
+        if (frame.text && !sawError) summaryText += frame.text
       },
-      renewsIdle: (framePayload) => !frameOf(framePayload).skip,
-    },
-  ).finally(detachHeadAbort)
-  return sawError ? "" : summaryText
+      {
+        isFinishPayload: (framePayload) => {
+          const finishFrame = frameOf(framePayload)
+          return finishFrame.done === true || !!finishFrame.error
+        },
+        renewsIdle: (framePayload) => !frameOf(framePayload).skip,
+      },
+    )
+    return sawError ? "" : summaryText
+  } finally {
+    detachHeadAbort()
+  }
 }
 
 function waitForSharedSummary(sharedTask, signal) {

@@ -120,9 +120,16 @@ export async function runTurn(opts) {
         }
       }
       const summaryRoom = Math.max(0, headerReserve - SUMMARY_HEADER_OVERHEAD)
+      const truncatedSummarySuffix = "…（摘要已截断）"
+      const summaryBody =
+        summary.length > summaryRoom
+          ? summary.slice(0, Math.max(0, summaryRoom - truncatedSummarySuffix.length)) + truncatedSummarySuffix
+          : summary
       headerText = summary
-        ? `【前文摘要：更早对话历史的压缩要点，视为已知背景】\n${summary.slice(0, summaryRoom)}\n\n`
-        : `【前文省略提示：更早的约 ${droppedChars} 字符历史超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明前文缺失，不要编造其中内容。】\n\n`
+        ? `【前文摘要：更早对话历史的压缩要点，视为已知背景】\n${summaryBody}\n\n`
+        : prefixIsCleanCut
+          ? `【前文省略提示：更早的约 ${droppedChars} 字符历史超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明前文缺失，不要编造其中内容。】\n\n`
+          : `【长度省略提示：约 ${droppedChars} 字符内容（可能含工具结果）超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明缺失，不要编造其中内容。】\n\n`
       dialogue = headerText + dialogue
     }
     const trimmedLength = dialogue.length - headerText.length
@@ -156,7 +163,7 @@ export async function runTurn(opts) {
     }
 
     const holdsToolOutput = tools.length > 0
-    const splitter = createMarkerSplitter({ enabled: holdsToolOutput })
+    const splitter = createMarkerSplitter({ enabled: true })
     let accumulatedText = ""
     let reasoning = ""
     let error = ""
@@ -234,7 +241,14 @@ export async function runTurn(opts) {
     if (flushedTail) heldOutput += flushedTail
 
     const fullResponseText = splitter.text
-    const { calls, text, rejected, afterMarkers } = extractToolCalls(fullResponseText, tools)
+    let { calls, text, rejected, afterMarkers } = extractToolCalls(fullResponseText, tools)
+    if (!tools.length && (calls.length || rejected.length)) {
+      text = `${text}${text ? "\n\n" : ""}（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）`
+      calls = []
+      rejected = []
+    } else if (rejected.length && calls.length) {
+      text = `${text}${text ? "\n\n" : ""}（另有 ${rejected.length} 个工具调用没有执行：${rejected.join("；")}）`
+    }
     const heldLooksBroken = BROKEN_MARKUP_PATTERN.test(heldOutput)
     const needsReminder =
       !error &&

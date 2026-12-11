@@ -3,8 +3,6 @@ export const TOOL_CALL_REMINDER =
 
 export const MARKER_OPEN = "<tool_call>"
 export const MARKER_CLOSE = "</tool_call>"
-const WRAPPER_RE = /<\/?tool_calls\s*>/gi
-
 export function renderToolManual(tools) {
   if (!Array.isArray(tools) || !tools.length) return ""
   const exampleTool = tools[0]?.function || tools[0] || {}
@@ -92,6 +90,12 @@ export function createMarkerSplitter({ enabled = true } = {}) {
   }
 }
 
+function stripAdjacentWrappers(sourceText) {
+  return sourceText
+    .replace(/<tool_calls\s*>(?=\s*<tool_call>)/gi, "")
+    .replace(/(<\/tool_call>)\s*<\/tool_calls\s*>/gi, "$1")
+}
+
 export function extractToolCalls(text, tools) {
   const sourceText = String(text ?? "")
   const trimmedSource = sourceText.trim()
@@ -101,13 +105,13 @@ export function extractToolCalls(text, tools) {
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
-  if (!availableToolNames.size || !sourceText.includes(MARKER_OPEN.slice(0, -1)))
-    return { calls: [], text: sourceText.replace(WRAPPER_RE, ""), rejected: [], afterMarkers: "" }
+  const strippedText = stripAdjacentWrappers(sourceText)
+  if (!strippedText.includes(MARKER_OPEN.slice(0, -1)))
+    return { calls: [], text: strippedText, rejected: [], afterMarkers: "" }
 
   const calls = []
   const rejected = []
   const consumedRanges = []
-  const strippedText = sourceText.replace(WRAPPER_RE, "")
   const closeMarkerLength = MARKER_CLOSE.length
   const insideConsumedRange = (position) =>
     consumedRanges.some(([rangeStart, rangeEnd]) => position >= rangeStart && position < rangeEnd)
@@ -117,48 +121,55 @@ export function extractToolCalls(text, tools) {
   while ((openMatch = openPattern.exec(strippedText))) {
     if (insideConsumedRange(openMatch.index)) continue
     const markerStart = openMatch.index + openMatch[0].length
-    let searchIndex = markerStart
-    let markerBody = ""
-    let parsedCall = null
-    let consumedEnd = -1
-    let firstCloseEnd = -1
-    let suppressRejection = false
-    for (;;) {
-      const markerEnd = strippedText.indexOf(MARKER_CLOSE, searchIndex)
-      if (markerEnd < 0) break
-      markerBody = strippedText.slice(markerStart, markerEnd).trim()
-      try {
-        parsedCall = JSON.parse(markerBody)
-      } catch {
-        const innerJson = markerBody.match(/\{[\s\S]*\}/)
-        if (innerJson) {
-          try {
-            parsedCall = JSON.parse(innerJson[0])
-          } catch {}
-        }
-      }
-      if (parsedCall && typeof parsedCall === "object") {
-        consumedEnd = markerEnd + closeMarkerLength
-        break
-      }
-      const nextOpenIndex = strippedText.indexOf(MARKER_OPEN, markerStart)
-      if (nextOpenIndex >= 0 && nextOpenIndex < markerEnd) {
-        if (firstCloseEnd < 0) {
-          const pairedCloseIndex = strippedText.indexOf(MARKER_CLOSE, markerStart)
-          if (pairedCloseIndex >= 0 && pairedCloseIndex < nextOpenIndex)
-            firstCloseEnd = pairedCloseIndex + closeMarkerLength
-        }
-        suppressRejection = true
-        break
-      }
-      if (firstCloseEnd < 0) firstCloseEnd = markerEnd + closeMarkerLength
-      searchIndex = markerEnd + 1
+    let closeIndex = strippedText.indexOf(MARKER_CLOSE, markerStart)
+    if (closeIndex < 0) {
+      const tailOpenIndex = strippedText.indexOf(MARKER_OPEN, markerStart)
+      if (tailOpenIndex >= 0) consumedRanges.push([openMatch.index, tailOpenIndex])
+      continue
     }
-    if (consumedEnd < 0) consumedEnd = firstCloseEnd
-    if (consumedEnd >= 0) consumedRanges.push([openMatch.index, consumedEnd])
-    if (!parsedCall || typeof parsedCall !== "object") {
-      if (!suppressRejection)
-        rejected.push(markerBody.slice(0, 120) || strippedText.slice(openMatch.index, openMatch.index + 120))
+    const nextOpenIndex = strippedText.indexOf(MARKER_OPEN, markerStart)
+    let markerBody = strippedText.slice(markerStart, closeIndex).trim()
+    let parsedCall = null
+    try {
+      parsedCall = JSON.parse(markerBody)
+    } catch {}
+    let parsedIsCallObject = parsedCall && typeof parsedCall === "object" && !Array.isArray(parsedCall)
+    if (!parsedIsCallObject && nextOpenIndex >= 0 && nextOpenIndex < closeIndex) {
+      consumedRanges.push([openMatch.index, nextOpenIndex])
+      continue
+    }
+    if (!parsedIsCallObject) {
+      let searchFrom = closeIndex + closeMarkerLength
+      for (;;) {
+        const laterCloseIndex = strippedText.indexOf(MARKER_CLOSE, searchFrom)
+        if (laterCloseIndex < 0) break
+        const laterBody = strippedText.slice(markerStart, laterCloseIndex).trim()
+        let laterParsed = null
+        try {
+          laterParsed = JSON.parse(laterBody)
+        } catch {}
+        if (laterParsed && typeof laterParsed === "object" && !Array.isArray(laterParsed)) {
+          closeIndex = laterCloseIndex
+          markerBody = laterBody
+          parsedCall = laterParsed
+          parsedIsCallObject = true
+          break
+        }
+        searchFrom = laterCloseIndex + closeMarkerLength
+      }
+    }
+    if (!parsedCall) {
+      const innerJson = markerBody.match(/\{[\s\S]*\}/)
+      if (innerJson) {
+        try {
+          parsedCall = JSON.parse(innerJson[0])
+        } catch {}
+      }
+    }
+    consumedRanges.push([openMatch.index, closeIndex + closeMarkerLength])
+    if (parsedCall === null || parsedCall === undefined) continue
+    if (typeof parsedCall !== "object" || Array.isArray(parsedCall)) {
+      rejected.push("标记体必须是 JSON 对象")
       continue
     }
     const toolName = String(parsedCall.name || parsedCall.tool || parsedCall.function?.name || "")
