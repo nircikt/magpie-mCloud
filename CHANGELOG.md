@@ -1,3 +1,14 @@
+## 0.4.13 (2026-12-12)
+
+### 修复
+
+- **A1 `<tool_calls>` 包裹块展开失败**：包裹块前有正文时无法展开，导致工具调用静默丢失及原始标记泄漏至用户文本。新增 `expandWrapperBlocks()` 通用函数，无论位置均展开包裹块为标记。
+- **A2 手册示例类型错误**：`renderToolManual` 对所有参数类型一律生成字符串 `"…"`，integer/boolean 等类型被自身校验器拒绝。新增 `exampleValueForSchema()` 按 schema type 生成对应类型值。
+- **A3 流截断正文重复**：对齐失败时 `tailText = afterMarkers` 无条件回退，当 `afterMarkers` 等于整段正文时导致全文重发。移除回退分支，对齐失败时不发尾段。
+- **A4 超限重试丢弃摘要**：超限重试设 `summarySkipped=true` 后丢弃缓存摘要，重试轮退回裸省略提示。新增 `carriedSummary` 变量跨重试轮保留首次生成的摘要文本。
+- **B1 PUT/complete 超时重试**：`withOneRetry` 传入空 `{}`，超时无条件重试。传入 `{ retryWhen: createIsSafeToRetry }` 排除超时重试。
+- **B2 attachmentFailure 丢失 retryAfter**：构造错误对象时未复制 `retryAfter` 属性。`Object.assign` 增加 `retryAfter: attachmentError?.retryAfter`。
+
 ## 0.4.12 (2026-12-12)
 
 ### 修复
