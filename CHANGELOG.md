@@ -1,3 +1,14 @@
+## 0.4.7 — 2026-12-11
+
+第十七轮全面自检：两路独立只读审计（protocol/chat/index 流式核心与第十六轮账号队列并发复审、upload/models/usage/credential/login-handoff IO 与目录）。流式核心 73 项探针全过、零确认 bug（含 6 排他任务+随机 abort 压力三轮无死锁/泄漏/双跑）；IO 路确认 3 个凭据解析 bug，全部修复。新增 10 条回归测试（audit17），全套 374 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。
+
+- **对齐折行令牌不再被静默截断**。粘贴 MIME 标准折行（64/76 宽）的 Basic 令牌时，首行片段本身是量子对齐的「合法」截断凭据（往返校验无残差位可拒），first-valid-wins 直接返回截断令牌，跨行全量候选永远轮不到——登录报「令牌没通过云盘校验」且无截断提示。修复：候选顺序改为 joined（跨行全量）优先于 head/contiguous；joined 与 head 相同（无续行）时不重复入队。非对齐折行、尾随词、双凭据 first-wins、完整令牌+无关带 padding 行等既有行为全部回归守住。
+- **同行第二个 Basic 不再漏解析**。`Basic <无效载荷> Basic <合法载荷>` 同行粘贴时，旧正则每行只 exec 一次且字符类含空格贪婪吞掉第二个 Basic，整条拒收。修复：按 `\bBasic` 关键字逐一定位，每个关键字的载荷区域截止到下一个关键字，逐段生成候选，顺序保持 first-valid-wins。
+- **「Basic」独占一行的头折叠形态不再拒收**。`Authorization: Basic\n<载荷>` 旧正则要求 Basic 同行至少 1 个载荷字符，全路径不识别。修复：允许零载荷关键字，joined 从下一纯 base64 行起拼（≥16 才入队）。
+- 内部空格容忍（audit7 钉死回归）保留：区域捕获仍含空格/制表符，head 去空格还原；contiguous 首段候选兜底尾随词污染（第十六轮往返校验继续生效）。
+
+审计另核对通过（非 bug）：readSse 跨 chunk/UTF-8 边界/CRLF/半帧续期、心跳不续期靠调用方注入 frameRenewsIdle（生产路径正确）、空流重试恰 2 次 600/1500ms、预算减半与摘要仅首轮、截断/rejected/card 交互、usageOf 精确一致、头超时思考档放宽、账号队列 FIFO/排队 abort 即时/运行中任务信号自理/previousSettled 排他压力三轮零泄漏；upload 三步流程/rapid 直传/分片重试/超时/20MB 封顶/图片文案 400、models free:false 与 budget 全链路、usage granted<=0 aside 兜底与 formatTokens 封顶、login-handoff ticket 单调与防泄漏守卫。unverified 项（心跳帧真实形状、getAuth 宿主契约、模型级英文文案上游是否真吐、SMS 真机、空 uploadId 上游接受度、async stop rejection 现有调用方不触发）按设计保留。观察项：SSE 错误收尾路径不发 usage 帧，与 OpenAI 错误流惯例一致，非缺陷。
+
 ## 0.4.6 — 2026-12-11
 
 第十六轮全面自检：两路独立只读审计（round15 新代码与 OpenAI 面边界、prompt/tools/summary/credential/account 核心模块）确认 4 个 bug，全部修复。新增 10 条回归测试（audit16），全套 364 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。

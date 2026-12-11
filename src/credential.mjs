@@ -30,19 +30,27 @@ function basicPayloadCandidates(text) {
   const lineList = String(text || "").split(/\r?\n/)
   const candidates = []
   for (let lineIndex = 0; lineIndex < lineList.length; lineIndex++) {
-    const basicMatch = /\bBasic[ \t]*([A-Za-z0-9+/=][A-Za-z0-9+/= \t]*)/i.exec(lineList[lineIndex])
-    if (!basicMatch) continue
-    const headPayload = basicMatch[1].replace(/[ \t]+/g, "")
-    const contiguousPayload = basicMatch[1].split(/[ \t]/)[0]
-    let joinedPayload = headPayload
-    for (let nextIndex = lineIndex + 1; nextIndex < lineList.length; nextIndex++) {
-      const nextLine = lineList[nextIndex].trim()
-      if (!/^[A-Za-z0-9+/=]+$/.test(nextLine)) break
-      joinedPayload += nextLine
+    const lineText = lineList[lineIndex]
+    const keywordMatches = [...lineText.matchAll(/\bBasic/gi)]
+    for (let keywordIndex = 0; keywordIndex < keywordMatches.length; keywordIndex++) {
+      const regionStart = keywordMatches[keywordIndex].index + keywordMatches[keywordIndex][0].length
+      const regionEnd = keywordIndex + 1 < keywordMatches.length ? keywordMatches[keywordIndex + 1].index : lineText.length
+      const payloadMatch = /^[ \t]*([A-Za-z0-9+/= \t]*)/.exec(lineText.slice(regionStart, regionEnd))
+      const capturedPayload = payloadMatch ? payloadMatch[1] : ""
+      const headPayload = capturedPayload.replace(/[ \t]+/g, "")
+      const contiguousPayload = capturedPayload.split(/[ \t]/)[0]
+      let joinedPayload = headPayload
+      if (keywordIndex === keywordMatches.length - 1) {
+        for (let nextIndex = lineIndex + 1; nextIndex < lineList.length; nextIndex++) {
+          const nextLine = lineList[nextIndex].trim()
+          if (!/^[A-Za-z0-9+/=]+$/.test(nextLine)) break
+          joinedPayload += nextLine
+        }
+      }
+      if (joinedPayload !== headPayload && joinedPayload.length >= 16) candidates.push(joinedPayload)
+      if (headPayload.length >= 16) candidates.push(headPayload)
+      if (contiguousPayload !== headPayload && contiguousPayload.length >= 16) candidates.push(contiguousPayload)
     }
-    if (contiguousPayload.length >= 16) candidates.push(contiguousPayload)
-    if (headPayload.length >= 16) candidates.push(headPayload)
-    if (joinedPayload !== headPayload && joinedPayload.length >= 16) candidates.push(joinedPayload)
   }
   return candidates
 }
