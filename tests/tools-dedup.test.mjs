@@ -23,7 +23,8 @@ test("坏标记跨吞下一个标记时不产生重复调用", () => {
   assert.equal(result.calls.length, 1, "同一段标记只能解析出一次调用")
   assert.equal(result.calls[0].name, "probe")
   assert.equal(result.text, "前置说明\n\n后置说明")
-  assert.equal(result.rejected.length, 0)
+  assert.equal(result.rejected.length, 1)
+  assert.match(result.rejected[0], /不是合法 JSON/)
 })
 
 test("正常连续两个标记仍然解析出两个调用", () => {

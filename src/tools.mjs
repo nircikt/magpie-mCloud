@@ -4,6 +4,7 @@ export const TOOL_CALL_REMINDER =
 export const MARKER_OPEN = "<tool_call>"
 export const MARKER_CLOSE = "</tool_call>"
 function exampleValueForSchema(propertySchema) {
+  if (Array.isArray(propertySchema?.enum) && propertySchema.enum.length) return propertySchema.enum[0]
   const declaredType = propertySchema?.type
   if (declaredType === "integer" || declaredType === "number") return 0
   if (declaredType === "boolean") return false
@@ -14,7 +15,6 @@ function exampleValueForSchema(propertySchema) {
     const firstConcrete = declaredType.find((entry) => entry !== "null")
     if (firstConcrete) return exampleValueForSchema({ type: firstConcrete })
   }
-  if (Array.isArray(propertySchema?.enum) && propertySchema.enum.length) return propertySchema.enum[0]
   return "…"
 }
 
@@ -186,8 +186,7 @@ function expandWrapperBlocks(sourceText) {
 
 export function extractToolCalls(text, tools) {
   const sourceText = String(text ?? "")
-  const hasSingleMarker = sourceText.includes(MARKER_OPEN)
-  const expandedSource = hasSingleMarker ? sourceText : expandWrapperBlocks(sourceText)
+  const expandedSource = expandWrapperBlocks(sourceText)
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
@@ -253,7 +252,10 @@ export function extractToolCalls(text, tools) {
       }
     }
     consumedRanges.push([openMatch.index, closeIndex + closeMarkerLength])
-    if (parsedCall === null || parsedCall === undefined) continue
+    if (parsedCall === null || parsedCall === undefined) {
+      rejected.push("工具调用标记体不是合法 JSON，未执行")
+      continue
+    }
     if (typeof parsedCall !== "object" || Array.isArray(parsedCall)) {
       rejected.push("标记体必须是 JSON 对象")
       continue
