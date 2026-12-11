@@ -80,7 +80,7 @@ export function bodyIdleMs() {
 }
 
 export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinishPayload = () => false, renewsIdle = () => true } = {}) {
-  if (!body) return
+  if (!body) return { finished: false }
   const reader = body.getReader()
   const textDecoder = new TextDecoder()
   let lineBuffer = ""
@@ -122,11 +122,24 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
     lineBuffer = lines.pop() ?? ""
     if (lineBuffer.trimStart().startsWith("data:")) idleDeadline = Date.now() + idleMs
     for (const line of lines) {
-      handleLine(line)
+      try {
+        handleLine(line)
+      } catch (handlerError) {
+        reader.cancel().catch(() => {})
+        throw handlerError
+      }
       if (finished) break
     }
     if (finished) break
   }
-  if (!finished && lineBuffer.trim()) handleLine(lineBuffer)
+  if (!finished && lineBuffer.trim()) {
+    try {
+      handleLine(lineBuffer)
+    } catch (tailError) {
+      reader.cancel().catch(() => {})
+      throw tailError
+    }
+  }
   if (finished) reader.cancel().catch(() => {})
+  return { finished }
 }

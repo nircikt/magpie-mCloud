@@ -541,7 +541,7 @@ export async function startLoginWindow({
     const cleanupDeadline = Date.now() + 8000
     while (!browserExited && !launcherExited && Date.now() < cleanupDeadline) await sleep(200)
     if (removeFreshProfileOnce()) return
-    const retryDeadline = Date.now() + 3000
+    const retryDeadline = Date.now() + 8000
     while (!browserExited && Date.now() < retryDeadline) await sleep(200)
     await sleep(500)
     removeFreshProfileOnce()
@@ -586,6 +586,12 @@ export async function startLoginWindow({
   } catch (startupError) {
     stopWindow()
     throw startupError
+  }
+
+  if (existingEndpoint) {
+    const reusedTargets = await listPageTargets(debugPort, fetchImpl).catch(() => [])
+    const hasLoginPageTarget = (reusedTargets || []).some((targetEntry) => String(targetEntry.url || "").includes("yun.139.com"))
+    if (!hasLoginPageTarget) await browserLevelClient.call("Target.createTarget", { url }).catch(() => null)
   }
 
   const failedHosts = []
@@ -774,6 +780,7 @@ export async function startLoginWindow({
       const rejectedCandidateKeys = new Set()
       let lastFailureReason = "还没读到登录态"
       let lastMaskedPhone = ""
+      let missedEndpointProbes = 0
       let lastDirectCandidate = null
       let progressRound = 0
       let emptyProbeRounds = 0
@@ -851,7 +858,8 @@ export async function startLoginWindow({
         }
         if (!browserExited && (launcherExited || !browserProcess)) {
           const endpointStillAlive = await liveEndpointOf(profile, fetchImpl)
-          if (!endpointStillAlive) browserExited = true
+          missedEndpointProbes = endpointStillAlive ? 0 : missedEndpointProbes + 1
+          if (missedEndpointProbes >= 2) browserExited = true
         }
         if (browserExited) {
           closedCredentialClient()

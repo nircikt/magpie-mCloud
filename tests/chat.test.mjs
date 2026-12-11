@@ -184,6 +184,7 @@ test("空响应：上游给空正文时追一次，不让用户看到空白回�
     attemptCount++
     if (attemptCount === 1) return
     responseObject.write(frame("第二次有内容"))
+    responseObject.write(stopFrame())
   })
   const turnResult = await runTurn({ authorization: TOKEN, userId: "u1", messages: USER_MESSAGES })
   assert.equal(attemptCount, 2, "空正文要追一次")

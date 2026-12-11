@@ -41,7 +41,6 @@ export function modelEntry({ id, name, apiId, supportsThinking = true }) {
     limit: { context: 0, output: 0 },
     modalities: { input: ["text", "image", "pdf"], output: ["text"] },
     capabilities: {
-      temperature: true,
       reasoning: supportsThinking,
       toolcall: true,
       attachment: true,

@@ -1,6 +1,7 @@
 import { fetchUserId } from "./api.mjs"
 import { findBrowser, startLoginWindow } from "./cdp-login.mjs"
 import { maskPhone, normalizeCredential } from "./credential.mjs"
+import { handOffLoginFlow, releaseLoginFlow } from "./login-handoff.mjs"
 
 const QR_SELECTOR = "div.qr-show.computer-view"
 const QR_POLL_TIMEOUT_MS = 240_000
@@ -55,6 +56,7 @@ export function createQrLoginMethod({
         instructions: qrInstructionsText(),
         async callback({ signal } = {}) {
           let loginWindow
+          handOffLoginFlow("qr", () => loginWindow?.stop())
           try {
             loginWindow = await openWindow()
           } catch (launchError) {
@@ -72,7 +74,10 @@ export function createQrLoginMethod({
               }
               await wait(1200)
             }
-            await loginWindow.clickSelector(QR_SELECTOR).catch(() => 0)
+            const clickedCount = await loginWindow.clickSelector(QR_SELECTOR).catch(() => 0)
+            if (!clickedCount) {
+              return { type: "failed", error: "登录页没找到扫码入口：在登录窗口里手动点右上角的二维码图标，再点一次这个登录" }
+            }
             await loginWindow.showNotice(qrNoticeText()).catch(() => null)
             const captured = await loginWindow.waitForCredential({ timeoutMs: QR_POLL_TIMEOUT_MS, verify: verifyCredential, signal })
             if (!captured.ok) return { type: "failed", error: `${captured.reason}。请重新点登录再扫一次。` }
@@ -89,6 +94,7 @@ export function createQrLoginMethod({
             return successRecord
           } finally {
             loginWindow.stop()
+            releaseLoginFlow("qr")
           }
         },
       }

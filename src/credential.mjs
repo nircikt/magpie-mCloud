@@ -30,7 +30,8 @@ function expiryFromToken(token) {
 export function parseBasic(value) {
   const basicMatch = BASIC_RE.exec(String(value || ""))
   if (!basicMatch) return null
-  const decodedValue = base64Decode(basicMatch[1])
+  const basicPayload = basicMatch[1].trim()
+  const decodedValue = base64Decode(basicPayload)
   const parts = decodedValue.split(":")
   if (parts.length < 3) return null
   const [prefix, account, ...rest] = parts
@@ -40,29 +41,39 @@ export function parseBasic(value) {
     prefix: (prefix || "mobile").toLowerCase(),
     account,
     token,
-    authorization: `Basic ${basicMatch[1]}`,
+    authorization: `Basic ${basicPayload}`,
     expiresAt: expiryFromToken(token),
   }
+}
+
+function looseBasicText(text) {
+  const looseMatch = /Basic\s*([A-Za-z0-9+/=\s]{16,})/i.exec(String(text || ""))
+  if (!looseMatch) return ""
+  const compactPayload = looseMatch[1].replace(/\s+/g, "")
+  return compactPayload ? `Basic ${compactPayload}` : ""
 }
 
 export function normalizeCredential(rawInput) {
   const pastedText = String(rawInput || "").trim()
   if (!pastedText) return { ok: false, message: "还没有令牌：把云盘登录响应里的 Basic 令牌粘进来" }
 
-  const directCredential = parseBasic(pastedText)
+  const directCredential = parseBasic(pastedText) || parseBasic(looseBasicText(pastedText))
   if (directCredential) return acceptedCredential(directCredential)
 
-  const base64Candidate = pastedText.match(/[A-Za-z0-9+/=]{24,}/)
-  if (base64Candidate && !pastedText.includes(":")) {
+  const compactText = pastedText.replace(/\s+/g, "")
+  const base64Candidate = compactText.match(/[A-Za-z0-9+/=]{24,}/)
+  if (base64Candidate && !compactText.includes(":")) {
     const decodedCandidate = parseBasic(`Basic ${base64Candidate[0]}`)
     if (decodedCandidate) return acceptedCredential(decodedCandidate)
   }
 
-  const textParts = pastedText.split(":")
+  const textParts = compactText.split(":")
   if (textParts.length >= 3) {
     const [prefix, account, ...rest] = textParts
     if (/^1[3-9]\d{9}$/.test(account.trim())) {
       const normalizedPrefix = prefix.trim().toLowerCase() || "mobile"
+      if (!ALLOWED_PREFIXES.has(normalizedPrefix))
+        return { ok: false, message: `前缀只能是 mobile 或 pc，这条写的是 ${normalizedPrefix}：改成 \`mobile:手机号:令牌\` 再试` }
       const token = rest.join(":").trim()
       if (token) {
         const plainCredential = {
@@ -76,7 +87,7 @@ export function normalizeCredential(rawInput) {
     }
   }
 
-  if (/^1[3-9]\d{9}$/.test(pastedText)) {
+  if (/^1[3-9]\d{9}$/.test(compactText)) {
     return { ok: false, message: "只看到手机号，还缺令牌：需要整条 `Basic …`，或 `mobile:手机号:令牌`" }
   }
   return {
@@ -86,6 +97,8 @@ export function normalizeCredential(rawInput) {
 }
 
 function acceptedCredential({ prefix, account, token, authorization }) {
+  if (!ALLOWED_PREFIXES.has(prefix))
+    return { ok: false, message: `令牌里的前缀是 ${prefix || "(空)"}，只认 mobile 或 pc：重新取一条云盘 Basic 令牌` }
   return {
     ok: true,
     credential: {

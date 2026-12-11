@@ -8,6 +8,19 @@ export function uploadTimeoutMs() {
 
 const MAX_REMOTE_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
+async function withOneRetry(operation, { signal } = {}) {
+  try {
+    return await operation()
+  } catch (firstError) {
+    if (signal?.aborted || firstError?.name === "AbortError") throw firstError
+    const failureStatus = Number(firstError?.status) || 0
+    const retryable = failureStatus === 0 || failureStatus >= 500
+    if (!retryable) throw firstError
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 400))
+    return operation()
+  }
+}
+
 export async function remoteUrlToBuffer(url, { fetchImpl = resolveFetch(), signal } = {}) {
   const urlText = String(url || "")
   if (!/^https?:\/\//i.test(urlText)) return null
@@ -145,24 +158,28 @@ export async function uploadToCloud({
   const cachedUpload = recallUploadedFile(cacheKey)
   if (cachedUpload) return { fileId: cachedUpload.fileId, name: cachedUpload.name, size: fileSize, rapid: true }
 
-  const createResponse = await postJson(`${personalBase()}/hcy/file/create`, {
-    authorization,
-    version: "v1",
-    fetchImpl,
-    signal,
-    body: {
-      fileRenameMode: "auto_rename",
-      contentType: mime,
-      type: "file",
-      name: fileName,
-      size: fileSize,
-      contentHashAlgorithm: "sha256",
-      contentHash,
-      parallelUpload: false,
-      partInfos: [{ parallelHashCtx: { partOffset: 0 }, partNumber: 1, partSize: fileSize }],
-      parentPath,
-    },
-  })
+  const createResponse = await withOneRetry(
+    () =>
+      postJson(`${personalBase()}/hcy/file/create`, {
+        authorization,
+        version: "v1",
+        fetchImpl,
+        signal,
+        body: {
+          fileRenameMode: "auto_rename",
+          contentType: mime,
+          type: "file",
+          name: fileName,
+          size: fileSize,
+          contentHashAlgorithm: "sha256",
+          contentHash,
+          parallelUpload: false,
+          partInfos: [{ parallelHashCtx: { partOffset: 0 }, partNumber: 1, partSize: fileSize }],
+          parentPath,
+        },
+      }),
+    { signal },
+  )
   const createData = createResponse.data || {}
   let fileId = String(createData.fileId || "")
   let uploadId = String(createData.uploadId || "")
@@ -174,48 +191,54 @@ export async function uploadToCloud({
     const uploadUrl = String(uploadPart.uploadUrl || uploadPart.url || "")
     if (!uploadUrl) throw new Error("上传接口没给 uploadUrl（既不是秒传也没有分片地址）")
     if (!uploadId) uploadId = String(uploadPart.uploadId || createData.uploadId || "")
-    const putController = new AbortController()
-    const putTimer = setTimeout(() => putController.abort(), uploadTimeoutMs())
-    const onPutOuterAbort = () => putController.abort()
-    if (signal?.aborted) putController.abort()
-    else signal?.addEventListener("abort", onPutOuterAbort, { once: true })
-    let putResponse
-    try {
-      putResponse = await fetchImpl(uploadUrl, {
-        method: "PUT",
-        headers: { "content-type": mime },
-        body: fileBuffer,
-        signal: putController.signal,
-      })
-      if (!putResponse.ok) {
-        const putErrorText = await putResponse.text().catch(() => "")
-        throw new UpstreamError(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`, {
-          status: putResponse.status,
-          body: putErrorText.slice(0, 2000),
+    const putContentOnce = async () => {
+      const putController = new AbortController()
+      const putTimer = setTimeout(() => putController.abort(), uploadTimeoutMs())
+      const onPutOuterAbort = () => putController.abort()
+      if (signal?.aborted) putController.abort()
+      else signal?.addEventListener("abort", onPutOuterAbort, { once: true })
+      try {
+        const putResponse = await fetchImpl(uploadUrl, {
+          method: "PUT",
+          headers: { "content-type": mime },
+          body: fileBuffer,
+          signal: putController.signal,
         })
+        if (!putResponse.ok) {
+          const putErrorText = await putResponse.text().catch(() => "")
+          throw new UpstreamError(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`, {
+            status: putResponse.status,
+            body: putErrorText.slice(0, 2000),
+          })
+        }
+      } catch (putError) {
+        if (putController.signal.aborted && !signal?.aborted) {
+          throw new UpstreamError(`文件内容上传超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
+        }
+        throw putError
+      } finally {
+        clearTimeout(putTimer)
+        signal?.removeEventListener("abort", onPutOuterAbort)
       }
-    } catch (putError) {
-      if (putController.signal.aborted && !signal?.aborted) {
-        throw new UpstreamError(`文件内容上传超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
-      }
-      throw putError
-    } finally {
-      clearTimeout(putTimer)
-      signal?.removeEventListener("abort", onPutOuterAbort)
     }
+    await withOneRetry(putContentOnce, { signal })
     if (!fileId) fileId = String(uploadPart.fileId || "")
   }
 
   if (!fileId) throw new Error("上传接口没给 fileId")
 
   if (!rapidUpload) {
-    await postJson(`${personalBase()}/hcy/file/complete`, {
-      authorization,
-      version: "v1",
-      fetchImpl,
-      signal,
-      body: { fileId, uploadId, contentHash, contentHashAlgorithm: "sha256", size: fileSize },
-    })
+    await withOneRetry(
+      () =>
+        postJson(`${personalBase()}/hcy/file/complete`, {
+          authorization,
+          version: "v1",
+          fetchImpl,
+          signal,
+          body: { fileId, uploadId, contentHash, contentHashAlgorithm: "sha256", size: fileSize },
+        }),
+      { signal },
+    )
   }
 
   const uploadResult = { fileId, name: fileName, size: fileSize, rapid: rapidUpload }
@@ -231,10 +254,17 @@ export function dataUrlToBuffer(url) {
   const mime = headerSegments[0].trim() || "application/octet-stream"
   const isBase64Payload = headerSegments.slice(1).some((segment) => segment.trim().toLowerCase() === "base64")
   const payloadText = dataUrlMatch[2]
+  const maxPayloadChars = Math.ceil((MAX_REMOTE_ATTACHMENT_BYTES * 4) / 3) + 16
+  if (payloadText.length > maxPayloadChars) {
+    throw new UpstreamError("附件超过 20MB：换一个小一点的文件", { status: 400 })
+  }
   const buffer = isBase64Payload
     ? Buffer.from(payloadText, "base64")
     : Buffer.from(decodeURIComponentSafe(payloadText), "utf8")
   if (!buffer.length) return null
+  if (buffer.length > MAX_REMOTE_ATTACHMENT_BYTES) {
+    throw new UpstreamError("附件超过 20MB：换一个小一点的文件", { status: 400 })
+  }
   return { buffer, mime }
 }
 

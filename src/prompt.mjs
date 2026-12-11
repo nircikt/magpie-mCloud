@@ -2,6 +2,14 @@ import { renderToolManual } from "./tools.mjs"
 
 export const DEFAULT_BUDGET = 14000
 export const MAX_BUDGET = 40000
+export const HIGHEST_BUDGET = 160000
+const MODEL_BUDGET_RATIO = 0.95
+
+export function budgetForModelInputLimit(inputLimit) {
+  const numericLimit = Number(inputLimit)
+  if (!Number.isFinite(numericLimit) || numericLimit < 4000) return DEFAULT_BUDGET
+  return Math.max(2000, Math.min(HIGHEST_BUDGET, Math.floor(numericLimit * MODEL_BUDGET_RATIO)))
+}
 
 export function contentToText(content) {
   if (content == null) return ""

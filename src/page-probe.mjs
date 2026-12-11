@@ -114,6 +114,10 @@ function tokensFromRecord(record) {
     if (typeof fieldValue !== "string") continue
     const trimmedValue = fieldValue.trim()
     if (trimmedValue.length < 16 || PHONE_PATTERN.test(trimmedValue)) continue
+    if (JWT_PATTERN.test(trimmedValue)) {
+      foundTokens.push(trimmedValue)
+      continue
+    }
     if (!TOKEN_PATTERN.test(trimmedValue)) continue
     foundTokens.push(trimmedValue)
   }

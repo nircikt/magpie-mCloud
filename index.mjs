@@ -2,6 +2,7 @@ import {
   accountModels,
   accountQueueBusy,
   beginSameModelTurn,
+  cachedModelInputLimit,
   endSameModelTurn,
   ensureModel,
   ensureUserId,
@@ -17,6 +18,7 @@ import { CODES, errorResponse, jsonError, notImplemented, signInRequired } from 
 import { ICON } from "./src/icon.mjs"
 import { PROVIDER, PROVIDER_NAME, fallbackModels, fromAccountConfig } from "./src/models.mjs"
 import { contentToText } from "./src/prompt.mjs"
+import { budgetForModelInputLimit } from "./src/prompt.mjs"
 import { createQrLoginMethod } from "./src/qr-login.mjs"
 import { createSmsLoginMethod } from "./src/sms-login.mjs"
 import { formatTokens, readTokenBenefit } from "./src/usage.mjs"
@@ -59,6 +61,8 @@ async function collectAttachment({ authorization, messages, signal }) {
 
   const fileList = []
   const attachmentTypes = new Set()
+  const unreadableParts = []
+  const unreadableIndexes = new Set()
 
   const addFileEntry = (fileId, fileName) => {
     if (fileList.length >= MAX_ATTACHMENTS) return
@@ -66,11 +70,19 @@ async function collectAttachment({ authorization, messages, signal }) {
     fileList.push({ fileId, name: fileName })
   }
 
-  for (const contentPart of lastUser.content) {
-    if (fileList.length >= MAX_ATTACHMENTS) break
+  for (const [partIndex, contentPart] of lastUser.content.entries()) {
+    if (fileList.length >= MAX_ATTACHMENTS) {
+      unreadableParts.push("超过单轮附件上限的部分")
+      unreadableIndexes.add(partIndex)
+      continue
+    }
     if (contentPart?.type === "image_url" || contentPart?.type === "image") {
       const imageUrl = imageUrlOf(contentPart)
-      if (!imageUrl) continue
+      if (!imageUrl) {
+        unreadableParts.push("一张图片（没有内容）")
+        unreadableIndexes.add(partIndex)
+        continue
+      }
       const imageFile = dataUrlToBuffer(imageUrl) || (await remoteUrlToBuffer(imageUrl, { signal }))
       if (!imageFile) {
         throw Object.assign(new Error("附件图片无法读取：只支持 data: base64 或 http(s) 链接，且内容不能为空"), {
@@ -93,7 +105,11 @@ async function collectAttachment({ authorization, messages, signal }) {
       const documentName = contentPart.filename || contentPart.file?.filename || contentPart.name || "file"
       const documentSource =
         contentPart.file?.file_data || contentPart.file_data || contentPart.data || contentPart.file?.data
-      if (!documentSource) continue
+      if (!documentSource) {
+        unreadableParts.push(`文件 ${documentName}（没有内容）`)
+        unreadableIndexes.add(partIndex)
+        continue
+      }
       const documentFile = dataUrlToBuffer(documentSource) || (await remoteUrlToBuffer(documentSource, { signal }))
       if (!documentFile) {
         throw Object.assign(new Error("附件文档无法读取：只支持 data: base64 或 http(s) 链接，且内容不能为空"), {
@@ -113,8 +129,26 @@ async function collectAttachment({ authorization, messages, signal }) {
     }
   }
 
-  if (!fileList.length) return null
-  return { attachmentTypeList: [...attachmentTypes], fileList }
+  const unreadable = unreadableParts.length ? { unreadableParts, unreadableIndexes: [...unreadableIndexes] } : null
+  if (!fileList.length) return unreadable ? { attachment: null, ...unreadable } : null
+  return { attachment: { attachmentTypeList: [...attachmentTypes], fileList }, ...(unreadable || {}) }
+}
+
+function replaceUnreadableAttachmentParts(messages, unreadableIndexes) {
+  if (!unreadableIndexes?.length) return messages
+  const lastUserIndex = messages.map((messageEntry) => messageEntry?.role).lastIndexOf("user")
+  if (lastUserIndex < 0) return messages
+  const lastUser = messages[lastUserIndex]
+  if (!Array.isArray(lastUser?.content)) return messages
+  const placeholderIndexes = new Set(unreadableIndexes)
+  const rewrittenContent = lastUser.content.map((contentPart, partIndex) => {
+    if (!placeholderIndexes.has(partIndex)) return contentPart
+    const partName = contentPart?.filename || contentPart?.file?.filename || contentPart?.name || "未命名"
+    return { type: "text", text: `（附件「${partName}」没有送到云端，你看不到它的内容；不要猜它的内容）` }
+  })
+  const rewrittenMessages = [...messages]
+  rewrittenMessages[lastUserIndex] = { ...lastUser, content: rewrittenContent }
+  return rewrittenMessages
 }
 
 function readRawCredential(auth) {
@@ -138,6 +172,14 @@ function credentialOf(auth) {
   const normalizedCredential = normalizeCredential(rawToken)
   if (!normalizedCredential.ok) return { ok: false, missing: false, response: signInRequired(normalizedCredential.message) }
   return { ok: true, credential: normalizedCredential.credential }
+}
+
+async function readAuthSafe(getAuth) {
+  try {
+    return await getAuth()
+  } catch {
+    return null
+  }
 }
 
 const expiryConfirmations = (globalThis.__magpieMcloudExpiryConfirm ??= new Map())
@@ -234,8 +276,14 @@ function fallbackCatalog(reason) {
 }
 
 function usageOf(turnResult) {
-  const promptTokens = estimateTokens(turnResult.promptText) + estimateTokens(turnResult.dialogue)
-  const completionTokens = estimateTokens(turnResult.text) + estimateTokens(turnResult.reasoning)
+  const promptTokens =
+    turnResult.billedPromptTokens > 0
+      ? turnResult.billedPromptTokens
+      : estimateTokens(turnResult.promptText) + estimateTokens(turnResult.dialogue)
+  const completionTokens =
+    turnResult.billedCompletionTokens > 0
+      ? turnResult.billedCompletionTokens
+      : estimateTokens(turnResult.text) + estimateTokens(turnResult.reasoning)
   return {
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
@@ -390,7 +438,7 @@ export const LingxiPlugin = async (_input, options) => {
               }
             })()
 
-            const credentialState = credentialOf(await getAuth())
+            const credentialState = credentialOf(await readAuthSafe(getAuth))
             if (!credentialState.ok) return credentialState.response
             const credential = credentialState.credential
             if (await expiredForReal(credential, init?.signal)) return expiredResponse(credential)
@@ -473,16 +521,20 @@ export const LingxiPlugin = async (_input, options) => {
             }
 
             let attachment = null
+            let unreadableAttachmentIndexes = []
             try {
-              attachment = await collectAttachment({
+              const attachmentResult = await collectAttachment({
                 authorization: credential.authorization,
                 messages: parsedBody.messages || [],
                 signal: abortController.signal,
               })
+              attachment = attachmentResult?.attachment || null
+              unreadableAttachmentIndexes = attachmentResult?.unreadableIndexes || []
             } catch (attachmentError) {
               releaseOuterAbort()
               return attachmentFailure(attachmentError)
             }
+            const turnMessages = replaceUnreadableAttachmentParts(parsedBody.messages || [], unreadableAttachmentIndexes)
 
             const executeTurn = async (hooks) => {
               if (resolvedModelType) {
@@ -495,7 +547,7 @@ export const LingxiPlugin = async (_input, options) => {
               return runTurn({
                 authorization: credential.authorization,
                 userId,
-                messages: parsedBody.messages || [],
+                messages: turnMessages,
                 tools,
                 attachment,
                 system: (parsedBody.messages || [])
@@ -510,6 +562,9 @@ export const LingxiPlugin = async (_input, options) => {
                     signal: abortController.signal,
                   })),
                 webSearch: webSearchEnabled({ body: parsedBody }),
+                budget: budgetForModelInputLimit(
+                  cachedModelInputLimit({ authorization: credential.authorization, modelType: resolvedModelType }),
+                ),
                 signal: abortController.signal,
                 ...hooks,
               })
@@ -530,6 +585,13 @@ export const LingxiPlugin = async (_input, options) => {
               try {
                 const turnResult = await callTurn({})
                 if (turnResult.error) return turnErrorResponse(turnResult)
+                if (turnResult.rejected?.length) {
+                  return jsonError(
+                    400,
+                    `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
+                    CODES.invalidRequest,
+                  )
+                }
                 if (turnResult.card && !String(turnResult.text || "").trim()) {
                   return jsonError(
                     400,
@@ -633,7 +695,13 @@ export const LingxiPlugin = async (_input, options) => {
                 ? errorResponse(turnOutcome.error)
                 : earlyResult.error
                   ? turnErrorResponse(earlyResult)
-                  : earlyResult.card && !String(earlyResult.text || "").trim()
+                  : earlyResult.rejected?.length
+                    ? jsonError(
+                        400,
+                        `模型调了客户端没有声明的工具：${earlyResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
+                        CODES.invalidRequest,
+                      )
+                    : earlyResult.card && !String(earlyResult.text || "").trim()
                     ? jsonError(
                         400,
                         "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
@@ -680,6 +748,24 @@ export const LingxiPlugin = async (_input, options) => {
                       error: { message: turnResult.error },
                     }))
                     send(errorPayload)
+                  } else if (turnResult.rejected?.length) {
+                    const rejectedPayload = await jsonError(
+                      400,
+                      `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
+                      CODES.invalidRequest,
+                    )
+                      .json()
+                      .catch(() => ({ error: { message: "模型调了客户端没有声明的工具", code: CODES.invalidRequest } }))
+                    send(rejectedPayload)
+                  } else if (turnResult.card && !String(turnResult.text || "").trim()) {
+                    const cardPayload = await jsonError(
+                      400,
+                      "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
+                      CODES.invalidRequest,
+                    )
+                      .json()
+                      .catch(() => ({ error: { message: "上游返回了推荐卡片", code: CODES.invalidRequest } }))
+                    send(cardPayload)
                   } else if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length) {
                     send({ error: { message: "上游返回空正文：这轮没有生成内容", code: CODES.emptyContent } })
                   } else {
@@ -758,7 +844,7 @@ export const LingxiPlugin = async (_input, options) => {
       },
 
       async usage(getAuth, { signal } = {}) {
-        const credentialState = credentialOf(await getAuth())
+        const credentialState = credentialOf(await readAuthSafe(getAuth))
         if (!credentialState.ok) {
           const failureText = await credentialState.response.text().catch(() => "")
           let failureMessage = ""

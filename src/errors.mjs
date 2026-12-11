@@ -12,6 +12,7 @@ export const CODES = Object.freeze({
   upstreamError: "upstream_error",
   upstreamUnavailable: "upstream_unavailable",
   upstreamTimeout: "upstream_timeout",
+  upstreamTruncated: "upstream_truncated",
   emptyContent: "empty_content",
   requestCancelled: "request_cancelled",
   notImplemented: "not_implemented",
@@ -130,7 +131,7 @@ export function errorResponse(err) {
   if (httpStatus === 413) return jsonError(413, message || "请求体过大", CODES.invalidRequest)
   if (httpStatus === 429) {
     const retryAfter = String(retryAfterSeconds(err?.retryAfter))
-    return jsonError(429, message || "上游限流：稍后再试或换一个账号", CODES.rateLimited, "rate_limited", { "Retry-After": retryAfter })
+    return jsonError(429, message || "上游限流：稍后再试或换一个账号", CODES.rateLimited, "rate_limited", { "Retry-After": retryAfter, ...KEPT_HEADER })
   }
   if (httpStatus === 501) return jsonError(501, message, CODES.notImplemented, "not_implemented")
   if (httpStatus === 503) return jsonError(503, message, CODES.upstreamUnavailable, undefined, KEPT_HEADER)
@@ -140,7 +141,9 @@ export function errorResponse(err) {
     return jsonError(503, message || "上游网络不通：稍后再试", CODES.upstreamUnavailable, undefined, KEPT_HEADER)
   }
   if (httpStatus >= 500) return jsonError(httpStatus, message || "上游出错了", CODES.upstreamError, undefined, KEPT_HEADER)
-  return jsonError(httpStatus >= 400 ? httpStatus : 502, message, CODES.upstreamError)
+  if (errorCode === "upstream_truncated")
+    return jsonError(502, message || "上游提前断开：回答没有收尾。再发一次即可。", CODES.upstreamTruncated, "upstream_error", KEPT_HEADER)
+  return jsonError(httpStatus >= 400 ? httpStatus : 502, message, CODES.upstreamError, undefined, KEPT_HEADER)
 }
 
 export const signInRequired = (message) => jsonError(401, message, CODES.signInRequired, "authentication_error")

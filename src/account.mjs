@@ -55,6 +55,33 @@ export async function ensureModel({ authorization, modelType, fetchImpl = resolv
   storeCacheRecord(lastModelType, cacheKey, modelType)
 }
 
+function withCallerSignal(sharedTask, signal) {
+  if (!signal) return sharedTask
+  if (signal.aborted) {
+    const abortedError = new Error("请求已取消")
+    abortedError.name = "AbortError"
+    return Promise.reject(abortedError)
+  }
+  return new Promise((resolveTask, rejectTask) => {
+    const onCallerAbort = () => {
+      const abortedError = new Error("请求已取消")
+      abortedError.name = "AbortError"
+      rejectTask(abortedError)
+    }
+    signal.addEventListener("abort", onCallerAbort, { once: true })
+    sharedTask.then(
+      (taskValue) => {
+        signal.removeEventListener("abort", onCallerAbort)
+        resolveTask(taskValue)
+      },
+      (taskError) => {
+        signal.removeEventListener("abort", onCallerAbort)
+        rejectTask(taskError)
+      },
+    )
+  })
+}
+
 export async function accountModels({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const cacheKey = cacheKeyOf(authorization)
   const cachedModels = recallCacheRecord(configCache, cacheKey)
@@ -62,11 +89,11 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
   const failureRecord = sharedState.configFailures.get(cacheKey)
   if (failureRecord && Date.now() - failureRecord.failedAt < 30_000) throw failureRecord.error
   const pendingConfig = sharedState.configInflight.get(cacheKey)
-  if (pendingConfig) return pendingConfig
+  if (pendingConfig) return withCallerSignal(pendingConfig, signal)
 
   const configTask = (async () => {
-    const userId = await ensureUserId({ authorization, fetchImpl, signal })
-    const accountConfig = await getAccountConfig({ authorization, userId, fetchImpl, signal })
+    const userId = await ensureUserId({ authorization, fetchImpl })
+    const accountConfig = await getAccountConfig({ authorization, userId, fetchImpl })
     const rawModelList = Array.isArray(accountConfig?.modelList) ? accountConfig.modelList : []
     const models = rawModelList
       .map((modelItem) => ({
@@ -74,6 +101,7 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
         name: String(modelItem.description || modelItem.name || "").trim(),
         thinking: modelItem.enableSetThinking !== false,
         search: modelItem.enableNetworkSearch !== false,
+        inputLimit: Number(modelItem.maxInputLength) || 0,
         current: modelItem.defaultMode === 1,
       }))
       .filter((modelItem) => modelItem.code)
@@ -86,6 +114,7 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
     storeCacheRecord(configCache, cacheKey, models)
     return models
   })().catch((configError) => {
+    if (configError?.name === "AbortError" || configError?.code === "ABORT_ERR") throw configError
     if (!sharedState.configFailures.has(cacheKey) && sharedState.configFailures.size >= HIGHEST_CACHE_ENTRIES) {
       const oldestFailureKey = sharedState.configFailures.keys().next().value
       if (oldestFailureKey !== undefined) sharedState.configFailures.delete(oldestFailureKey)
@@ -94,11 +123,11 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
     throw configError
   })
   sharedState.configInflight.set(cacheKey, configTask)
-  try {
-    return await configTask
-  } finally {
-    sharedState.configInflight.delete(cacheKey)
+  const forgetInflight = () => {
+    if (sharedState.configInflight.get(cacheKey) === configTask) sharedState.configInflight.delete(cacheKey)
   }
+  configTask.then(forgetInflight, forgetInflight)
+  return withCallerSignal(configTask, signal)
 }
 
 export async function resolveModelType({ authorization, modelId, fetchImpl = resolveFetch(), signal } = {}) {
@@ -106,6 +135,14 @@ export async function resolveModelType({ authorization, modelId, fetchImpl = res
   const models = await accountModels({ authorization, fetchImpl, signal })
   const matchingModel = models.find((modelItem) => modelItem.code === modelId) || models.find((modelItem) => modelItem.name === modelId)
   return matchingModel ? matchingModel.code : ""
+}
+
+export function cachedModelInputLimit({ authorization, modelType }) {
+  if (!modelType) return 0
+  const cachedModels = recallCacheRecord(configCache, cacheKeyOf(authorization))
+  if (!Array.isArray(cachedModels)) return 0
+  const matchingModel = cachedModels.find((modelItem) => modelItem.code === modelType)
+  return matchingModel && matchingModel.inputLimit > 0 ? matchingModel.inputLimit : 0
 }
 
 const accountQueues = sharedState.accountQueues

@@ -90,6 +90,9 @@ export async function runTurn(opts) {
   let emptyRetryCount = 0
   const maxRetry = 2
   let droppedChars = 0
+  let previousDialogueLength = Number.POSITIVE_INFINITY
+  let billedPromptTokens = 0
+  let billedCompletionTokens = 0
 
   for (let attempt = 0; ; attempt++) {
     let dialogue = buildDialogue(messages, { budget })
@@ -124,6 +127,7 @@ export async function runTurn(opts) {
       signal,
       fetchImpl,
     })
+    billedPromptTokens += estimateTokens(promptText) + estimateTokens(dialogue)
 
     const contentType = upstreamResponse.headers.get("content-type") || ""
     if (!upstreamResponse.ok || contentType.includes("application/json"))
@@ -146,8 +150,8 @@ export async function runTurn(opts) {
     let streamedText = ""
     let card = false
     let heldOutput = ""
-    let lastFramePayload = ""
-    let lastFrame = null
+    let lastFramePayload = null
+    let lastFrame = { skip: true }
     const frameOf = (framePayload) => {
       if (framePayload !== lastFramePayload) {
         lastFramePayload = framePayload
@@ -164,7 +168,7 @@ export async function runTurn(opts) {
       heldOutput = ""
     }
 
-    await readSse(upstreamResponse.body, (framePayload) => {
+    const readOutcome = await readSse(upstreamResponse.body, (framePayload) => {
       const frame = frameOf(framePayload)
       if (!frame || frame.skip) return
       if (frame.error) {
@@ -199,10 +203,19 @@ export async function runTurn(opts) {
       },
       renewsIdle: (framePayload) => !frameOf(framePayload).skip,
     })
+    billedCompletionTokens += estimateTokens(accumulatedText) + estimateTokens(reasoning)
+
+    const truncated = !readOutcome.finished && !error && Boolean(accumulatedText.trim() || reasoning.trim())
+    if (truncated) {
+      error = "上游提前断开：这轮回答没有收尾标记，内容可能不完整。再发一次即可。"
+      code = "upstream_truncated"
+    }
 
     if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && attempt < maxRetry && budget > 2000) {
-      const currentRawLength = buildDialogue(messages, { budget }).length
-      if (currentRawLength <= budget) {
+      const dialogueShrank = dialogue.length < previousDialogueLength
+      const budgetBinds = dialogue.length <= budget
+      previousDialogueLength = dialogue.length
+      if (dialogueShrank && budgetBinds) {
         budget = Math.max(2000, Math.floor(budget / 2))
         continue
       }
@@ -238,7 +251,7 @@ export async function runTurn(opts) {
     if (holdsToolOutput) flushHeldOutput()
 
     return {
-      text,
+      text: truncated ? "" : text,
       reasoning,
       toolCalls: error ? [] : calls,
       model,

@@ -93,21 +93,27 @@ export async function postJson(url, { authorization, body, version = "v2", fetch
 }
 
 export async function fetchUserId({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
-  const userPayload = await postJson(`${userBase()}/user/getUser`, {
-    authorization,
-    body: {},
-    version: "v1",
-    fetchImpl,
-    signal,
-  }).catch((requestError) => {
-    if (requestError?.status === 404 || requestError?.status === 405) {
-      return postJson(`${userBase()}/user/getUser`, { authorization, body: {}, version: "v2", fetchImpl, signal })
+  const failureReasons = []
+  let lastError = null
+  for (const version of ["v1", "v2"]) {
+    try {
+      const userPayload = await postJson(`${userBase()}/user/getUser`, {
+        authorization,
+        body: {},
+        version,
+        fetchImpl,
+        signal,
+      })
+      const userId = String(userPayload?.data?.userDomainId || userPayload?.data?.userId || "")
+      if (userId) return userId
+      failureReasons.push(`getUser ${version}: 响应里没有 userDomainId`)
+    } catch (requestError) {
+      if (requestError?.status !== 404 && requestError?.status !== 405) throw requestError
+      lastError = requestError
+      failureReasons.push(`getUser ${version}: ${String(requestError?.message || requestError)}`)
     }
-    throw requestError
-  })
-  const userId = String(userPayload?.data?.userDomainId || userPayload?.data?.userId || "")
-  if (!userId) throw new UpstreamError("换 userId 失败：响应里没有 userDomainId", { body: JSON.stringify(userPayload).slice(0, 500) })
-  return userId
+  }
+  throw new UpstreamError(`换 userId 失败：${failureReasons.join(" | ")}`, { body: String(lastError?.body || "").slice(0, 500) })
 }
 
 export async function verifyAuthorization({ authorization, fetchImpl = resolveFetch(), signal } = {}) {

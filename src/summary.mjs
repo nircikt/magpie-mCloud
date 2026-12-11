@@ -50,8 +50,8 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
     await res.text().catch(() => "")
     return ""
   }
-  let lastPayload = ""
-  let lastFrame = null
+  let lastPayload = null
+  let lastFrame = { skip: true }
   let sawError = false
   const frameOf = (framePayload) => {
     if (framePayload !== lastPayload) {
@@ -78,6 +78,33 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
   return sawError ? "" : summaryText
 }
 
+function waitForSharedSummary(sharedTask, signal) {
+  if (!signal) return sharedTask.then((summaryText) => summaryText, () => "")
+  if (signal.aborted) {
+    const abortedError = new Error("请求已取消")
+    abortedError.name = "AbortError"
+    return Promise.reject(abortedError)
+  }
+  return new Promise((resolveSummary, rejectSummary) => {
+    const onCallerAbort = () => {
+      const abortedError = new Error("请求已取消")
+      abortedError.name = "AbortError"
+      rejectSummary(abortedError)
+    }
+    signal.addEventListener("abort", onCallerAbort, { once: true })
+    sharedTask.then(
+      (summaryText) => {
+        signal.removeEventListener("abort", onCallerAbort)
+        resolveSummary(summaryText)
+      },
+      () => {
+        signal.removeEventListener("abort", onCallerAbort)
+        resolveSummary("")
+      },
+    )
+  })
+}
+
 export async function prefixSummary({ authorization, userId, prefixText, signal, fetchImpl = resolveFetch() } = {}) {
   const sourceText = String(prefixText || "")
   if (!sourceText.trim()) return ""
@@ -85,14 +112,7 @@ export async function prefixSummary({ authorization, userId, prefixText, signal,
   const cached = recallSummary(cacheKey)
   if (cached !== undefined) return cached
   const pendingSummary = inflightSummaries.get(cacheKey)
-  if (pendingSummary) {
-    try {
-      return await pendingSummary
-    } catch (sharedError) {
-      if (signal?.aborted) throw sharedError
-      return ""
-    }
-  }
+  if (pendingSummary) return waitForSharedSummary(pendingSummary, signal)
 
   const instruction =
     "把下面这段对话历史压缩成不超过 1200 字的要点摘要。必须保留：所有数字、编号、日期、金额、人名、地名、文件名、用户偏好与已做出的决定。只输出摘要正文，不要开场白。\n\n"
@@ -102,9 +122,9 @@ export async function prefixSummary({ authorization, userId, prefixText, signal,
   const summaryTask = (async () => {
     let summaryText = ""
     try {
-      summaryText = await requestSummary({ authorization, userId, dialogue, signal, fetchImpl })
+      summaryText = await requestSummary({ authorization, userId, dialogue, fetchImpl })
     } catch (caughtError) {
-      if (caughtError?.name === "AbortError" || signal?.aborted) throw caughtError
+      if (caughtError?.name === "AbortError") throw caughtError
       storeSummary(cacheKey, "")
       return ""
     }
@@ -116,9 +136,9 @@ export async function prefixSummary({ authorization, userId, prefixText, signal,
     return summary
   })()
   inflightSummaries.set(cacheKey, summaryTask)
-  try {
-    return await summaryTask
-  } finally {
-    inflightSummaries.delete(cacheKey)
+  const forgetInflight = () => {
+    if (inflightSummaries.get(cacheKey) === summaryTask) inflightSummaries.delete(cacheKey)
   }
+  summaryTask.then(forgetInflight, forgetInflight)
+  return waitForSharedSummary(summaryTask, signal)
 }

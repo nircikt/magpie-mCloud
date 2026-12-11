@@ -2,6 +2,7 @@ import { fetchUserId } from "./api.mjs"
 import { findBrowser, startLoginWindow } from "./cdp-login.mjs"
 import { maskPhone, normalizeCredential } from "./credential.mjs"
 import { loginPanelFromPageProbe } from "./page-probe.mjs"
+import { handOffLoginFlow, releaseLoginFlow } from "./login-handoff.mjs"
 
 const AUTHORIZATION_KEY = "authorization"
 const FLOW_LIFETIME_MS = 10 * 60_000
@@ -161,7 +162,7 @@ export function createSmsLoginMethod({
     const failedHosts = await loginWindow.failedHosts().catch(() => [])
     const captchaReport = captchaHostHint(failedHosts)
     flow.stage = "code"
-    if (panel && (panel.captchaNodes > 0 || (!sendRequested && panel.pictureCodeInputs === 0))) {
+    if (panel && panel.captchaNodes > 0) {
       await loginWindow
         .showNotice?.("插件已填好手机号。请拖动滑块完成验证——拖完不用切回这里，短信会自己发。")
         .catch(() => null)
@@ -192,6 +193,11 @@ export function createSmsLoginMethod({
     flow.stage = "verifying"
     const captured = await loginWindow.waitForCredential({ timeoutMs: LOGIN_WAIT_MS, verify: verifyCredential, signal })
     if (!captured.ok) {
+      if (loginWindow.exited === true) {
+        closeFlow(flow, captured.reason || "登录窗口已关闭：请重新发起短信登录")
+        pendingFlow = null
+        return null
+      }
       flow.stage = "code"
       return smsCodePrompt(`${captured.reason}。可以再输一次验证码，或输入 0 重发`)
     }
@@ -216,6 +222,7 @@ export function createSmsLoginMethod({
       closeFlow(pendingFlow)
       if (process.env.MCLOUD_DISABLE_CDP === "1") throw new Error(BROWSER_DISABLED_TEXT)
       if (!findBrowserExecutable(process.env)) throw new Error("没找到 Chrome/Edge：装一个，或用 MCLOUD_BROWSER_EXE 指定路径")
+      handOffLoginFlow("sms", () => closeFlow(pendingFlow, "新的登录方式已开始，短信登录作废"))
       const loginWindow = await openWindow()
       lastFailureMessage = ""
       pendingFlow = {
@@ -266,6 +273,7 @@ export function createSmsLoginMethod({
     const failureMessage = flow?.failure || lastFailureMessage || "短信登录未完成，请重新登录"
     pendingFlow = null
     closeFlow(flow, completedCredential ? "" : failureMessage)
+    releaseLoginFlow("sms")
     if (!completedCredential?.authorizationText) return { type: "failed", error: failureMessage }
     lastFailureMessage = ""
     const maskedPhone = maskPhone(completedCredential.phone) || "移动云盘"
