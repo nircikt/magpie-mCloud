@@ -1,3 +1,4 @@
+import { isDefinitiveAuthRejection } from "./api.mjs"
 import { AUTH_CODE, MODEL_UNAVAILABLE_CODE, OVER_LIMIT_CODE } from "./protocol.mjs"
 
 export const CODES = Object.freeze({
@@ -25,7 +26,6 @@ const UPSTREAM = Object.freeze({
   overLimit: OVER_LIMIT_CODE,
 })
 
-const AUTH_TEXT = /鉴权失败|认证失败|未授权|unauthor|token.{0,6}(无效|失效|过期)|令牌.{0,6}(无效|失效|过期)|重新登录/i
 const OVER_LIMIT_TEXT = /超.{0,4}最大字符限制|超过.{0,4}字符限制|文本输入内容已超|exceed.{0,24}(max|maximum).{0,24}(char|length|token)/i
 const MODEL_TEXT = /模型.{0,12}(不存在|不可用|未开通)|model.{0,12}(not found|unavailable)|白名单/i
 const IMAGE_TEXT = /图片格式不支持|图片.{0,6}(不支持|无法处理|过小|太小|分辨率.{0,6}(过小|太低|过低))|分辨率.{0,6}(过小|太低|过低)|unsupported image/i
@@ -83,7 +83,12 @@ export function jsonError(status, message, code, type, extraHeaders) {
   })
 }
 
+function isTimeout(err, message) {
+  return err?.name === "TimeoutError" || /timeout|timed out/i.test(message)
+}
+
 function isAbort(err, message) {
+  if (isTimeout(err, message)) return false
   return err?.name === "AbortError" || err?.code === "ABORT_ERR" || /the operation was aborted|request cancelled/i.test(message)
 }
 
@@ -95,7 +100,10 @@ export function errorResponse(err) {
   if (isAbort(err, message)) {
     return jsonError(499, message || "请求已取消", CODES.requestCancelled, "request_cancelled", KEPT_HEADER)
   }
-  if (errorCode === UPSTREAM.auth || httpStatus === 401 || (httpStatus === 406 && AUTH_TEXT.test(message))) {
+  if (isTimeout(err, message)) {
+    return jsonError(504, message || "上游响应超时：稍后再试", CODES.upstreamTimeout, "upstream_timeout", KEPT_HEADER)
+  }
+  if (isDefinitiveAuthRejection({ status: httpStatus, code: errorCode, message })) {
     return jsonError(
       401,
       message || "云盘不认这个令牌（鉴权失败）：重新登录云盘，粘一条新的 Basic 令牌",

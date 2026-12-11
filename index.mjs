@@ -950,7 +950,7 @@ export const LingxiPlugin = async (_input, options) => {
               name: "Token",
               ...(knownUsed
                 ? {
-                    used: Math.round((tokenBenefit.used / tokenBenefit.granted) * 10000) / 100,
+                    used: Math.min(100, Math.round((tokenBenefit.used / tokenBenefit.granted) * 10000) / 100),
                     amount: tokenBenefit.used,
                   }
                 : {}),

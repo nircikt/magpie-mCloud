@@ -1,6 +1,7 @@
 import crypto from "node:crypto"
 
 import { UpstreamError, positiveMs, postJson, resolveFetch } from "./api.mjs"
+import { withCallerSignal } from "./account.mjs"
 
 export function uploadTimeoutMs() {
   return positiveMs(process.env.MCLOUD_UPLOAD_TIMEOUT_MS, 60_000)
@@ -198,7 +199,7 @@ export async function uploadToCloud({
   if (cachedUpload) return { fileId: cachedUpload.fileId, name: cachedUpload.name, size: fileSize, rapid: true }
 
   const pendingUpload = inflightUploads.get(cacheKey)
-  if (pendingUpload) return pendingUpload
+  if (pendingUpload) return withCallerSignal(pendingUpload, signal)
 
   const uploadTask = (async () => {
     const createResponse = await withOneRetry(
@@ -207,7 +208,6 @@ export async function uploadToCloud({
           authorization,
           version: "v1",
           fetchImpl,
-          signal,
           body: {
             fileRenameMode: "auto_rename",
             contentType: mime,
@@ -221,7 +221,7 @@ export async function uploadToCloud({
             parentPath,
           },
         }),
-      { signal, retryWhen: createIsSafeToRetry },
+      { retryWhen: createIsSafeToRetry },
     )
     const createData = createResponse.data || {}
     let fileId = String(createData.fileId || "")
@@ -237,9 +237,6 @@ export async function uploadToCloud({
       const putContentOnce = async () => {
         const putController = new AbortController()
         const putTimer = setTimeout(() => putController.abort(), uploadTimeoutMs())
-        const onPutOuterAbort = () => putController.abort()
-        if (signal?.aborted) putController.abort()
-        else signal?.addEventListener("abort", onPutOuterAbort, { once: true })
         try {
           const putResponse = await fetchImpl(uploadUrl, {
             method: "PUT",
@@ -255,16 +252,15 @@ export async function uploadToCloud({
             })
           }
         } catch (putError) {
-          if (putController.signal.aborted && !signal?.aborted) {
+          if (putController.signal.aborted) {
             throw new UpstreamError(`文件内容上传超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
           }
           throw putError
         } finally {
           clearTimeout(putTimer)
-          signal?.removeEventListener("abort", onPutOuterAbort)
         }
       }
-      await withOneRetry(putContentOnce, { signal })
+      await withOneRetry(putContentOnce, {})
       if (!fileId) fileId = String(uploadPart.fileId || "")
     }
 
@@ -277,10 +273,9 @@ export async function uploadToCloud({
             authorization,
             version: "v1",
             fetchImpl,
-            signal,
             body: { fileId, uploadId, contentHash, contentHashAlgorithm: "sha256", size: fileSize },
           }),
-        { signal },
+        {},
       )
     }
 
@@ -293,7 +288,7 @@ export async function uploadToCloud({
     if (inflightUploads.get(cacheKey) === uploadTask) inflightUploads.delete(cacheKey)
   }
   uploadTask.then(forgetInflightUpload, forgetInflightUpload)
-  return uploadTask
+  return withCallerSignal(uploadTask, signal)
 }
 
 export function dataUrlToBuffer(url) {
@@ -312,6 +307,9 @@ export function dataUrlToBuffer(url) {
   const decodedPayload = isBase64Payload && compactPayload.includes("%") ? decodeURIComponentSafe(compactPayload) : compactPayload
   if (isBase64Payload && !/^[A-Za-z0-9+/]*={0,2}$/.test(decodedPayload)) {
     throw new UpstreamError("附件 data URL 的 base64 编码不合法：里面有不认识的字符", { status: 400 })
+  }
+  if (isBase64Payload && decodedPayload.replace(/=+$/, "").length % 4 === 1) {
+    throw new UpstreamError("附件 data URL 的 base64 长度不合法：文件可能被截断", { status: 400 })
   }
   const buffer = isBase64Payload
     ? Buffer.from(decodedPayload, "base64")

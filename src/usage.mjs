@@ -23,7 +23,7 @@ export function formatTokens(tokenCount) {
 export const TOKEN_BENEFIT_NO = "RHR135"
 
 function finiteBenefitNumber(rawValue) {
-  if (rawValue === null || rawValue === undefined) return undefined
+  if (typeof rawValue !== "number" && typeof rawValue !== "string") return undefined
   if (typeof rawValue === "string" && !rawValue.trim()) return undefined
   const numericValue = Number(rawValue)
   return Number.isFinite(numericValue) ? numericValue : undefined
@@ -48,7 +48,8 @@ export async function readTokenBenefit({ authorization, userId, fetchImpl = reso
   )
   if (!matchingBenefit) throw new Error("权益接口没返回 RHR135 这一项")
 
-  const granted = Number(matchingBenefit.benefitValue) || 0
+  const grantedValue = finiteBenefitNumber(matchingBenefit.benefitValue)
+  const granted = grantedValue !== undefined && grantedValue > 0 ? grantedValue : 0
   const reportedUsed = finiteBenefitNumber(matchingBenefit.benefitUsed)
   const used = reportedUsed !== undefined && reportedUsed >= 0 ? reportedUsed : undefined
   const reportedBalance = finiteBenefitNumber(matchingBenefit.benefitBalance)

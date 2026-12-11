@@ -1,6 +1,6 @@
 import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
 import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt, surrogateSafeHeadEnd } from "./prompt.mjs"
-import { OVER_LIMIT_CODE, appendDelta, parseFrame, readSse } from "./protocol.mjs"
+import { OVER_LIMIT_CODE, appendDelta, frameRenewsIdle, parseFrame, readSse } from "./protocol.mjs"
 import { prefixSummary } from "./summary.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
 
@@ -230,7 +230,7 @@ export async function runTurn(opts) {
         const finishFrame = frameOf(framePayload)
         return finishFrame.done === true || !!finishFrame.error
       },
-      renewsIdle: (framePayload) => !frameOf(framePayload).skip,
+      renewsIdle: (framePayload) => frameRenewsIdle(framePayload),
     }).finally(detachHeadAbort)
     billedCompletionTokens += estimateTokens(accumulatedText) + estimateTokens(reasoning)
 

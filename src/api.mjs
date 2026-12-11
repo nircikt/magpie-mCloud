@@ -53,21 +53,39 @@ export class UpstreamError extends Error {
 
 export async function postJson(url, { authorization, body, version = "v2", fetchImpl = resolveFetch(), signal } = {}) {
   const timeoutController = new AbortController()
-  const timeoutHandle = setTimeout(() => timeoutController.abort(), headTimeoutMs())
+  let rejectTimeout
+  const timeoutPromise = new Promise((_, reject) => {
+    rejectTimeout = reject
+  })
+  const timeoutHandle = setTimeout(() => {
+    timeoutController.abort()
+    rejectTimeout(new UpstreamError(`请求超时（${headTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" }))
+  }, headTimeoutMs())
   const onOuterAbort = () => timeoutController.abort()
   if (signal?.aborted) timeoutController.abort()
   else signal?.addEventListener("abort", onOuterAbort, { once: true })
-  const combinedSignal = timeoutController.signal
-  let httpResponse
-  let responseText = ""
-  try {
-    httpResponse = await fetchImpl(url, {
+  const requestTask = (async () => {
+    const httpResponse = await fetchImpl(url, {
       method: "POST",
       headers: requestHeaders({ authorization, version }),
       body: JSON.stringify(body ?? {}),
-      signal: combinedSignal,
+      signal: timeoutController.signal,
     })
-    responseText = await httpResponse.text()
+    const responseText = await httpResponse.text()
+    return { httpResponse, responseText }
+  })()
+  requestTask.then(
+    ({ httpResponse }) => {
+      Promise.resolve(httpResponse?.body?.cancel?.()).catch(() => {})
+    },
+    () => {},
+  )
+  let httpResponse
+  let responseText = ""
+  try {
+    const settledRequest = await Promise.race([requestTask, timeoutPromise])
+    httpResponse = settledRequest.httpResponse
+    responseText = settledRequest.responseText
   } catch (requestError) {
     if (timeoutController.signal.aborted && !signal?.aborted) {
       throw new UpstreamError(`请求超时（${headTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
@@ -117,6 +135,15 @@ export async function fetchUserId({ authorization, fetchImpl = resolveFetch(), s
   throw new UpstreamError(`换 userId 失败：${failureReasons.join(" | ")}`, { body: String(lastError?.body || "").slice(0, 500) })
 }
 
+const AUTH_REJECTION_TEXT = /鉴权失败|认证失败|未授权|unauthor|token.{0,6}(无效|失效|过期)|令牌.{0,6}(无效|失效|过期)|重新登录/i
+
+export function isDefinitiveAuthRejection({ status, code, message } = {}) {
+  if (String(code || "") === "01000002") return true
+  const numericStatus = Number(status) || 0
+  if (numericStatus === 401) return true
+  return numericStatus === 406 && AUTH_REJECTION_TEXT.test(String(message || ""))
+}
+
 export async function verifyAuthorization({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const failureReasons = []
   let definitiveRejection = false
@@ -137,7 +164,7 @@ export async function verifyAuthorization({ authorization, fetchImpl = resolveFe
       return { ok: true, userId, version }
     } catch (verifyError) {
       const verifyStatus = Number(verifyError?.status) || 0
-      if (verifyStatus === 401 || verifyStatus === 406) definitiveRejection = true
+      if (isDefinitiveAuthRejection({ status: verifyStatus, code: verifyError?.code, message: verifyError?.message })) definitiveRejection = true
       failureReasons.push(`getUser ${version}: ${String(verifyError?.message || verifyError)}`)
     }
   }
@@ -188,23 +215,29 @@ export async function postChat({
     else signal.addEventListener("abort", onCallerAbort, { once: true })
   }
   let headTimer
+  let headTimedOut = false
   const headTimeout = new Promise((_, reject) => {
     headTimer = setTimeout(() => {
+      headTimedOut = true
       headController.abort()
       reject(new UpstreamError("上游响应头超时：云盘迟迟不接这次对话", { status: 504, code: "upstream_timeout" }))
     }, headTimeoutMs())
   })
+  const chatFetchTask = fetchImpl(`${AI_BASE}/api/outer/assistant/chat/v2/add`, {
+    method: "POST",
+    headers: requestHeaders({ authorization, version: "v1", accept: "text/event-stream", tid }),
+    body: JSON.stringify(requestBody),
+    signal: headController.signal,
+  })
+  chatFetchTask.then(
+    (lateResponse) => {
+      if (headTimedOut) Promise.resolve(lateResponse?.body?.cancel?.()).catch(() => {})
+    },
+    () => {},
+  )
   let httpResponse
   try {
-    httpResponse = await Promise.race([
-      fetchImpl(`${AI_BASE}/api/outer/assistant/chat/v2/add`, {
-        method: "POST",
-        headers: requestHeaders({ authorization, version: "v1", accept: "text/event-stream", tid }),
-        body: JSON.stringify(requestBody),
-        signal: headController.signal,
-      }),
-      headTimeout,
-    ])
+    httpResponse = await Promise.race([chatFetchTask, headTimeout])
   } catch (headError) {
     signal?.removeEventListener("abort", onCallerAbort)
     throw headError

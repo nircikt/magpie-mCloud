@@ -2,7 +2,7 @@ import crypto from "node:crypto"
 
 import { postChat, resolveFetch } from "./api.mjs"
 import { MAX_BUDGET, surrogateSafeHeadEnd, surrogateSafeTailStart } from "./prompt.mjs"
-import { parseFrame, readSse } from "./protocol.mjs"
+import { bodyIdleMs, frameRenewsIdle, parseFrame, readSse } from "./protocol.mjs"
 
 const SUMMARY_CACHE_LIMIT = 60
 const SUMMARY_FAILURE_TTL_MS = 30_000
@@ -48,7 +48,11 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
   const contentType = res.headers.get("content-type") || ""
   try {
     if (!res.ok || contentType.includes("application/json") || !res.body) {
-      await res.text().catch(() => "")
+      let textTimer
+      const textDeadline = new Promise((resolveTextTimeout) => {
+        textTimer = setTimeout(() => resolveTextTimeout(""), bodyIdleMs())
+      })
+      await Promise.race([res.text().catch(() => ""), textDeadline]).finally(() => clearTimeout(textTimer))
       return ""
     }
     let lastPayload = null
@@ -73,7 +77,7 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
           const finishFrame = frameOf(framePayload)
           return finishFrame.done === true || !!finishFrame.error
         },
-        renewsIdle: (framePayload) => !frameOf(framePayload).skip,
+        renewsIdle: (framePayload) => frameRenewsIdle(framePayload),
       },
     )
     return sawError ? "" : summaryText

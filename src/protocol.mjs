@@ -79,6 +79,21 @@ export function bodyIdleMs() {
   return positiveMs(process.env.MCLOUD_BODY_IDLE_MS, 60_000)
 }
 
+export function frameRenewsIdle(framePayload) {
+  const parsedFrame = parseFrame(framePayload)
+  if (parsedFrame.skip || parsedFrame.done) return false
+  return Boolean(
+    String(parsedFrame.text || "").trim() ||
+      String(parsedFrame.reasoning || "").trim() ||
+      parsedFrame.error ||
+      parsedFrame.card ||
+      parsedFrame.copy ||
+      parsedFrame.model ||
+      parsedFrame.sessionId ||
+      parsedFrame.dialogueId,
+  )
+}
+
 export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinishPayload = () => false, renewsIdle = () => true } = {}) {
   if (!body) return { finished: false }
   const reader = body.getReader()

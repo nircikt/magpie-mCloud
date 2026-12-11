@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 0.4.3 — 2026-12-11
+
+第十三轮自检：三路独立只读审计（网络与上传、请求入口与路由、十二轮新增代码复审）复核 0.4.2，再逐条实测。新增 11 条回归测试（audit13），全套 342 条通过。
+
+- **上传单飞继承首调用方 signal**。同令牌+同内容+同文件名的并发上传合并成一个在飞任务，但任务闭包把第一个调用方的 signal 传进 create/PUT/complete；第一路取消会毒化第二路（探针：两路都 AbortError、create=0）。现在共享任务不继承调用方 signal（内部自持超时），每调用方用 `withCallerSignal` 包装（account 导出复用）。
+- **postJson 头超时只 abort 不 race**。仅 `timeoutController.abort()`，`await fetchImpl` 无 `Promise.race`；宿主注入的 fetch 吞 signal 时永久挂死、占满并发槽（getUser/config/benefit/switchModel/上传全入口）。现在 `Promise.race([fetch+text, 超时 reject 504])`，与 postChat 同形，晚到响应体主动 cancel。
+- **超时被误判用户取消 499**。`isAbort` 正则命中 TimeoutError 文案且先于状态分类，`AbortSignal.timeout` 的 reason 被归 499。现在新增 `isTimeout`（name=TimeoutError 或 timeout 文案）先归 504 `upstream_timeout`，真正 AbortError 仍 499。
+- **verifyAuthorization 裸 406 判死**。任何 406 都标 definitive，代理回 406「版本不支持」会把健康账号锁成过期 10 分钟。现在 api 导出 `isDefinitiveAuthRejection`（401 / code 01000002 / 406 带鉴权文案），verify 与 errors 共用，非鉴权 406 不判死。
+- **postChat 头超时晚到响应体不 cancel**。race 超时赢后 fetch 晚 resolve 的 body 无人消费，连接泄漏。现在超时标志位 + 输家 `.then` 主动 cancel body。
+- **summary JSON 错误体读取无空闲上限**。非 ok/JSON 分支 `await res.text()` 无界（readSse 路有 idle，此路没有）。现在 text() 包 `bodyIdleMs` 总超时。
+- **dataUrlToBuffer 接受非法 base64 长度**。正则不查 mod4，`QUJDR`（5 字符 mod4=1）静默丢末字符 2bit 放行。现在去 padding 后 mod4==1 拒 400。
+- **granted 布尔陷阱**。`granted=Number(benefitValue)||0`，`benefitValue:true` 造出 limit=1 假窗口（used/balance 走 finiteBenefitNumber 而 granted 没有）。现在 finiteBenefitNumber 拒非 number/string，granted 也过它且 >0 才计。
+- **usage 窗口 used% 不钳 100**。已用超授予时 used=116.67，宿主进度条按 0-100 画。现在 `Math.min(100,…)`。
+- **空 data 心跳帧续期正文空闲**。`{"success":true,"data":{}}` 被 `!skip` 当真实帧续期，空闲看门狗形同虚设。现在 protocol 导出 `frameRenewsIdle`（只认 text/reasoning/error/card/copy/model/sessionId/dialogueId），chat 与 summary 改用它；半行续期是 audit6 钉死的设计，保留不动。
+- **排队取消在等读者排空时不响应**。`runAccountExclusive` 的 signal 检查在 drain 等待前后，但 drain 等待本身不感知 abort，取消的排队请求占着队列槽直到整轮读者结束。现在 drain 等待与 abort 竞速，取消立即释放队列槽。
+- **登录窗口关门竞态删错门**。`waitForWindowClosed` 按 key 无条件删门，自己门到期的 waiter 会删掉另一 stop 设的新门（探针：B 路 bElapsed=0 复用正在关的窗）。现在按捕获的门对象身份判定再删。
+- **startupError 空关门 8 秒惩罚**。复用窗 startupError 走 stopWindow 无条件 markWindowClosing，但无 client/process 不发 Browser.close，下次 start 白等 8 秒。现在只在真正发起关闭（有 client 或可 kill 的 process）时才设门；onClose 确认死亡即删门，顺带修 fresh profile 的门泄漏。
+
 ## 0.4.2 — 2026-12-11
 
 第十二轮自检：三路独立只读审计（流式与请求入口、缓存与额度、登录窗口复用）复核 0.4.1，再逐条实测。新增 17 条回归测试（audit12），全套 331 条通过。

@@ -465,7 +465,7 @@ async function waitForWindowClosed(profile, fetchImpl) {
     if (!stillLive) break
     await sleep(200)
   }
-  closingWindowGates.delete(profile)
+  if (closingWindowGates.get(profile) === closingGate) closingWindowGates.delete(profile)
 }
 
 export function clickSelectorScript(selectorText) {
@@ -567,7 +567,7 @@ export async function startLoginWindow({
   }
 
   const stopWindow = () => {
-    markWindowClosing(profile)
+    if (browserLevelClient || (browserProcess && !launcherExited)) markWindowClosing(profile)
     if (browserLevelClient) {
       const closingClient = browserLevelClient
       Promise.resolve(closingClient.call("Browser.close", {}))
@@ -602,6 +602,7 @@ export async function startLoginWindow({
     browserLevelClient = await connectImpl(`ws://127.0.0.1:${debugPort}${debuggerEndpoint.websocketPath}`)
     browserLevelClient.onClose?.(() => {
       browserExited = true
+      closingWindowGates.delete(profile)
     })
   } catch (startupError) {
     stopWindow()

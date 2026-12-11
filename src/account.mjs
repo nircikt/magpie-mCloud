@@ -71,7 +71,7 @@ export async function ensureModel({ authorization, modelType, fetchImpl = resolv
   storeCacheRecord(lastModelType, cacheKey, modelType)
 }
 
-function withCallerSignal(sharedTask, signal) {
+export function withCallerSignal(sharedTask, signal) {
   if (!signal) return sharedTask
   if (signal.aborted) {
     const abortedError = new Error("请求已取消")
@@ -195,13 +195,29 @@ export function endSameModelTurn(authorization) {
   for (const resolveDrained of waiters) resolveDrained()
 }
 
-function waitForReadersDrained(authorization) {
+function waitForReadersDrained(authorization, signal) {
   const queueKey = cacheKeyOf(authorization)
   if (!activeReaders.get(queueKey)) return Promise.resolve()
-  return new Promise((resolveDrained) => {
+  const drainPromise = new Promise((resolveDrained) => {
     const waiters = readerWaiters.get(queueKey) || []
     waiters.push(resolveDrained)
     readerWaiters.set(queueKey, waiters)
+  })
+  if (!signal) return drainPromise
+  return new Promise((resolveWait, rejectWait) => {
+    const onDrainAbort = () => rejectWait(Object.assign(new Error("请求已取消"), { name: "AbortError" }))
+    if (signal.aborted) return onDrainAbort()
+    signal.addEventListener("abort", onDrainAbort, { once: true })
+    drainPromise.then(
+      () => {
+        signal.removeEventListener("abort", onDrainAbort)
+        resolveWait()
+      },
+      () => {
+        signal.removeEventListener("abort", onDrainAbort)
+        resolveWait()
+      },
+    )
   })
 }
 
@@ -211,7 +227,7 @@ export function runAccountExclusive(authorization, task, signal) {
   const cancelledError = () => Object.assign(new Error("请求已取消"), { name: "AbortError" })
   const guardedTask = async () => {
     if (signal?.aborted) throw cancelledError()
-    await waitForReadersDrained(authorization)
+    await waitForReadersDrained(authorization, signal)
     if (signal?.aborted) throw cancelledError()
     return task()
   }
