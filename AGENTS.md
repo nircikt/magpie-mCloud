@@ -23,6 +23,7 @@ Provider plugin for the China Mobile Cloud Disk AI named Lingxi. Read [docs/prot
 | `src/prompt.mjs` | Turn messages into one `dialogue` string. Put the system text and the tool manual into `dialogueInput.prompt`. |
 | `src/tools.mjs` | Render the tool manual. Split the stream without a marker leak. Parse calls. Check arguments. |
 | `src/chat.mjs` | Run one turn: budget retry, tool parse, token estimate |
+| `src/summary.mjs` | Compress a dropped dialogue prefix through one upstream call. Cache by token and prefix hash |
 | `src/account.mjs` | Hold userId, model list, and current model with a token-keyed cache |
 | `src/models.mjs` | Build magpie model entries and the fallback list |
 | `src/usage.mjs` | Read the token quota and format large numbers |
@@ -63,5 +64,6 @@ node tools/gen-package.mjs
 - The upstream can send an empty stream with no error. Retry the turn two times, after 600 ms and 1500 ms.
 - Concurrency: 1, 2, 3, 4, 5 and 6 parallel turns all passed with a real token. The default cap is 4. Set `MCLOUD_MAX_CONCURRENCY` from 1 to 8 to change it.
 - The plugin declares no options. Web search and thinking default off. Request fields or environment variables turn them on. The model capability bit gates thinking.
-- The upstream model is account state. A turn that needs a model switch waits in a per-account queue. Same-model turns do not wait.
+- The upstream model is account state. A turn that needs a model switch waits in a per-account queue. A same-model turn also waits while that queue is busy, so a switch cannot retarget it mid-flight.
+- The single-turn dialogue ceiling sits between 40,000 and 44,000 characters (measured 2026-12-11). The budget cap is 40,000. A dropped prefix goes through `src/summary.mjs` first; when the summary fails, send an explicit omission notice instead of silence.
 - The upstream rejects a small or odd PNG with 当前图片格式不支持处理. Map that text to status 400 and code invalid_request.
