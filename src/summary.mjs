@@ -65,7 +65,7 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
       }
       return lastFrame
     }
-    await readSse(
+    const readOutcome = await readSse(
       res.body,
       (framePayload) => {
         const frame = frameOf(framePayload)
@@ -80,7 +80,7 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
         renewsIdle: (framePayload) => frameRenewsIdle(framePayload),
       },
     )
-    return sawError ? "" : summaryText
+    return sawError || !readOutcome.finished ? "" : summaryText
   } finally {
     detachHeadAbort()
   }

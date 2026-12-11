@@ -96,12 +96,53 @@ function stripAdjacentWrappers(sourceText) {
     .replace(/(<\/tool_call>)\s*<\/tool_calls\s*>/gi, "$1")
 }
 
+function topLevelJsonObjects(sourceText) {
+  const objects = []
+  let depth = 0
+  let objectStart = -1
+  let inString = false
+  let escaped = false
+  for (let cursor = 0; cursor < sourceText.length; cursor++) {
+    const currentChar = sourceText[cursor]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (currentChar === "\\") escaped = true
+      else if (currentChar === '"') inString = false
+      continue
+    }
+    if (currentChar === '"') {
+      inString = true
+      continue
+    }
+    if (currentChar === "{") {
+      if (depth === 0) objectStart = cursor
+      depth++
+    } else if (currentChar === "}" && depth > 0) {
+      depth--
+      if (depth === 0 && objectStart >= 0) {
+        objects.push(sourceText.slice(objectStart, cursor + 1))
+        objectStart = -1
+      }
+    }
+  }
+  return objects
+}
+
 export function extractToolCalls(text, tools) {
   const sourceText = String(text ?? "")
   const trimmedSource = sourceText.trim()
   const wrapperOnlyMatch = trimmedSource.match(/^<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>$/)
-  if (wrapperOnlyMatch && !trimmedSource.includes(MARKER_OPEN))
+  if (wrapperOnlyMatch && !trimmedSource.includes(MARKER_OPEN)) {
+    const wrapperBlockPattern = /<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>/g
+    const expandedMarkers = []
+    for (const blockMatch of trimmedSource.matchAll(wrapperBlockPattern)) {
+      for (const jsonObject of topLevelJsonObjects(blockMatch[1])) {
+        expandedMarkers.push(`${MARKER_OPEN}${jsonObject}${MARKER_CLOSE}`)
+      }
+    }
+    if (expandedMarkers.length) return extractToolCalls(expandedMarkers.join("\n"), tools)
     return extractToolCalls(`${MARKER_OPEN}${wrapperOnlyMatch[1]}${MARKER_CLOSE}`, tools)
+  }
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
