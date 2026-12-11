@@ -362,7 +362,7 @@ function attachmentFailure(attachmentError) {
   const upstreamStatus = Number(attachmentError?.status) || 0
   const normalizedStatus = upstreamStatus >= 400 && upstreamStatus <= 599 ? upstreamStatus : 502
   return errorResponse(
-    Object.assign(new Error(failureMessage), { status: normalizedStatus, code: attachmentError?.code }),
+    Object.assign(new Error(failureMessage), { status: normalizedStatus, code: attachmentError?.code, retryAfter: attachmentError?.retryAfter }),
   )
 }
 
@@ -897,7 +897,6 @@ export const LingxiPlugin = async (_input, options) => {
                         const normalizedStreamed = collapseBlank(streamedText)
                         const normalizedResult = collapseBlank(resultText)
                         if (normalizedResult.startsWith(normalizedStreamed)) tailText = normalizedResult.slice(normalizedStreamed.length)
-                        else tailText = afterMarkers
                       }
                     }
                     if (tailText) send(chunkFrame({ content: tailText }))

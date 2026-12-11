@@ -96,6 +96,7 @@ export async function runTurn(opts) {
   const maxRetry = 2
   let droppedChars = 0
   let summarySkipped = false
+  let carriedSummary = ""
   let billedPromptTokens = 0
   let billedCompletionTokens = 0
 
@@ -116,10 +117,13 @@ export async function runTurn(opts) {
       if (prefixText && !summarySkipped) {
         try {
           summary = await prefixSummary({ authorization, userId, prefixText, budget: trimmedBudget, signal, fetchImpl })
+          if (summary) carriedSummary = summary
         } catch (summaryError) {
           if (summaryError?.name === "AbortError" || signal?.aborted) throw summaryError
-          summary = ""
+          summary = carriedSummary
         }
+      } else if (prefixText && summarySkipped) {
+        summary = carriedSummary
       }
       const summaryRoom = Math.max(0, headerReserve - SUMMARY_HEADER_OVERHEAD)
       const truncatedSummarySuffix = "…（摘要已截断）"

@@ -3,12 +3,30 @@ export const TOOL_CALL_REMINDER =
 
 export const MARKER_OPEN = "<tool_call>"
 export const MARKER_CLOSE = "</tool_call>"
+function exampleValueForSchema(propertySchema) {
+  const declaredType = propertySchema?.type
+  if (declaredType === "integer" || declaredType === "number") return 0
+  if (declaredType === "boolean") return false
+  if (declaredType === "array") return []
+  if (declaredType === "object") return {}
+  if (declaredType === "null") return null
+  if (Array.isArray(declaredType)) {
+    const firstConcrete = declaredType.find((entry) => entry !== "null")
+    if (firstConcrete) return exampleValueForSchema({ type: firstConcrete })
+  }
+  if (Array.isArray(propertySchema?.enum) && propertySchema.enum.length) return propertySchema.enum[0]
+  return "…"
+}
+
 export function renderToolManual(tools) {
   if (!Array.isArray(tools) || !tools.length) return ""
   const exampleTool = tools[0]?.function || tools[0] || {}
   const exampleName = exampleTool.name || "工具名"
   const exampleRequiredKeys = exampleTool.parameters?.required || []
-  const exampleArguments = `{${exampleRequiredKeys.map((requiredKey) => `"${requiredKey}":"…"`).join(",")}}`
+  const exampleArgumentEntries = exampleRequiredKeys.map(
+    (requiredKey) => `"${requiredKey}":${JSON.stringify(exampleValueForSchema(exampleTool.parameters?.properties?.[requiredKey]))}`,
+  )
+  const exampleArguments = `{${exampleArgumentEntries.join(",")}}`
   const lines = tools.map((toolDefinition) => {
     const toolFunction = toolDefinition?.function || toolDefinition || {}
     const parameterSchemaJson = toolFunction.parameters
@@ -146,25 +164,34 @@ function topLevelJsonObjects(sourceText) {
   return objects
 }
 
+const WRAPPER_PATTERN = /<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>/g
+
+function expandWrapperBlocks(sourceText) {
+  const expandedParts = []
+  let cursor = 0
+  for (const wrapperMatch of sourceText.matchAll(WRAPPER_PATTERN)) {
+    expandedParts.push(sourceText.slice(cursor, wrapperMatch.index))
+    const jsonObjectList = topLevelJsonObjects(wrapperMatch[1])
+    if (jsonObjectList.length) {
+      expandedParts.push(jsonObjectList.map((jsonObject) => `${MARKER_OPEN}${jsonObject}${MARKER_CLOSE}`).join("\n"))
+    } else {
+      expandedParts.push(`${MARKER_OPEN}${wrapperMatch[1]}${MARKER_CLOSE}`)
+    }
+    cursor = wrapperMatch.index + wrapperMatch[0].length
+  }
+  if (!expandedParts.length) return sourceText
+  expandedParts.push(sourceText.slice(cursor))
+  return expandedParts.join("")
+}
+
 export function extractToolCalls(text, tools) {
   const sourceText = String(text ?? "")
-  const trimmedSource = sourceText.trim()
-  const wrapperOnlyMatch = trimmedSource.match(/^<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>$/)
-  if (wrapperOnlyMatch && !trimmedSource.includes(MARKER_OPEN)) {
-    const wrapperBlockPattern = /<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>/g
-    const expandedMarkers = []
-    for (const blockMatch of trimmedSource.matchAll(wrapperBlockPattern)) {
-      for (const jsonObject of topLevelJsonObjects(blockMatch[1])) {
-        expandedMarkers.push(`${MARKER_OPEN}${jsonObject}${MARKER_CLOSE}`)
-      }
-    }
-    if (expandedMarkers.length) return extractToolCalls(expandedMarkers.join("\n"), tools)
-    return extractToolCalls(`${MARKER_OPEN}${wrapperOnlyMatch[1]}${MARKER_CLOSE}`, tools)
-  }
+  const hasSingleMarker = sourceText.includes(MARKER_OPEN)
+  const expandedSource = hasSingleMarker ? sourceText : expandWrapperBlocks(sourceText)
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
-  const strippedText = stripAdjacentWrappers(sourceText)
+  const strippedText = stripAdjacentWrappers(expandedSource)
   if (!strippedText.includes(MARKER_OPEN.slice(0, -1)))
     return { calls: [], text: strippedText, rejected: [], afterMarkers: "" }
 

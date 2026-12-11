@@ -260,7 +260,7 @@ export async function uploadToCloud({
           clearTimeout(putTimer)
         }
       }
-      await withOneRetry(putContentOnce, {})
+      await withOneRetry(putContentOnce, { retryWhen: createIsSafeToRetry })
       if (!fileId) fileId = String(uploadPart.fileId || "")
     }
 
@@ -275,7 +275,7 @@ export async function uploadToCloud({
             fetchImpl,
             body: { fileId, uploadId, contentHash, contentHashAlgorithm: "sha256", size: fileSize },
           }),
-        {},
+        { retryWhen: createIsSafeToRetry },
       )
     }
 
