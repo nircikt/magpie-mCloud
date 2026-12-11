@@ -40,11 +40,12 @@ function isCjkCodeUnit(codeUnit) {
 
 export function estimateTokens(text) {
   const sourceText = String(text || "")
+  if (!sourceText.length) return 0
   let cjkCount = 0
   for (let characterIndex = 0; characterIndex < sourceText.length; characterIndex++) {
     if (isCjkCodeUnit(sourceText.charCodeAt(characterIndex))) cjkCount++
   }
-  return Math.round(cjkCount + (sourceText.length - cjkCount) / 4)
+  return Math.max(1, Math.round(cjkCount + (sourceText.length - cjkCount) / 4))
 }
 
 export async function errorFromResponse(upstreamResponse) {

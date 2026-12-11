@@ -15,7 +15,7 @@ process.env.MCLOUD_PERSONAL_BASE = fakeUpstream.url
 
 const { LingxiPlugin } = await import("../index.mjs")
 const { accountModels } = await import("../src/account.mjs")
-const { runTurn } = await import("../src/chat.mjs")
+const { estimateTokens, runTurn } = await import("../src/chat.mjs")
 const { adoptLoginFlow, currentLoginTicket, handOffLoginFlow, releaseLoginFlow } = await import("../src/login-handoff.mjs")
 const { dataUrlToBuffer, uploadToCloud } = await import("../src/upload.mjs")
 
@@ -116,6 +116,12 @@ test("计量：这一轮实际发出的 prompt 与 completion token 数随结果
   })
   assert.ok(turnResult.billedPromptTokens > 0, "prompt token 要能读到")
   assert.ok(turnResult.billedCompletionTokens > 0, "completion token 要能读到")
+})
+
+test("计量：一个字的回答也算 1 个 token，空串仍是 0", () => {
+  assert.equal(estimateTokens("1"), 1)
+  assert.equal(estimateTokens(""), 0)
+  assert.ok(estimateTokens("内容") >= 2)
 })
 
 test("上传退避期间取消：不再发第二次 create", async () => {
