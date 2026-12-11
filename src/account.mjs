@@ -86,6 +86,11 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
   const cacheKey = cacheKeyOf(authorization)
   const cachedModels = recallCacheRecord(configCache, cacheKey)
   if (cachedModels) return cachedModels
+  if (signal?.aborted) {
+    const cancelledError = new Error("请求已取消")
+    cancelledError.name = "AbortError"
+    throw cancelledError
+  }
   const failureRecord = sharedState.configFailures.get(cacheKey)
   if (failureRecord && Date.now() - failureRecord.failedAt < 30_000) throw failureRecord.error
   const pendingConfig = sharedState.configInflight.get(cacheKey)

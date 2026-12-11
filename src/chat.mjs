@@ -5,6 +5,8 @@ import { prefixSummary } from "./summary.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
 
 const EMPTY_RETRY_DELAYS_MS = [600, 1500]
+const HIGHEST_SUMMARY_HEADER = 2000
+const SUMMARY_HEADER_OVERHEAD = 120
 
 function sleepBeforeEmptyRetry(retryIndex, signal) {
   const delayMs = EMPTY_RETRY_DELAYS_MS[retryIndex - 1] || 1500
@@ -95,9 +97,16 @@ export async function runTurn(opts) {
   let billedCompletionTokens = 0
 
   for (let attempt = 0; ; attempt++) {
-    let dialogue = buildDialogue(messages, { budget })
+    let headerReserve = 0
+    let trimmedBudget = budget
+    let dialogue = buildDialogue(messages, { budget: trimmedBudget })
     droppedChars = Math.max(0, fullDialogue.length - dialogue.length)
+    let headerText = ""
     if (droppedChars > 0) {
+      headerReserve = Math.min(HIGHEST_SUMMARY_HEADER, Math.floor(budget / 3))
+      trimmedBudget = Math.max(2000, budget - headerReserve)
+      dialogue = buildDialogue(messages, { budget: trimmedBudget })
+      droppedChars = Math.max(0, fullDialogue.length - dialogue.length)
       const prefixIsCleanCut = fullDialogue.endsWith(dialogue)
       const prefixText = prefixIsCleanCut ? fullDialogue.slice(0, droppedChars) : ""
       let summary = ""
@@ -109,13 +118,18 @@ export async function runTurn(opts) {
           summary = ""
         }
       }
-      dialogue =
-        (summary
-          ? `【前文摘要：更早对话历史的压缩要点，视为已知背景】\n${summary}\n\n`
-          : `【前文省略提示：更早的约 ${droppedChars} 字符历史超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明前文缺失，不要编造其中内容。】\n\n`) + dialogue
+      const summaryRoom = Math.max(0, headerReserve - SUMMARY_HEADER_OVERHEAD)
+      headerText = summary
+        ? `【前文摘要：更早对话历史的压缩要点，视为已知背景】\n${summary.slice(0, summaryRoom)}\n\n`
+        : `【前文省略提示：更早的约 ${droppedChars} 字符历史超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明前文缺失，不要编造其中内容。】\n\n`
+      dialogue = headerText + dialogue
     }
+    const trimmedLength = dialogue.length - headerText.length
+    const dialogueShrank = trimmedLength < previousDialogueLength
+    const budgetBinds = trimmedLength <= trimmedBudget
+    previousDialogueLength = trimmedLength
     const promptText = buildSystemPrompt({ system, tools }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
-    const { res: upstreamResponse } = await postChat({
+    const { res: upstreamResponse, detachHeadAbort } = await postChat({
       authorization,
       userId,
       dialogue,
@@ -130,9 +144,12 @@ export async function runTurn(opts) {
     billedPromptTokens += estimateTokens(promptText) + estimateTokens(dialogue)
 
     const contentType = upstreamResponse.headers.get("content-type") || ""
-    if (!upstreamResponse.ok || contentType.includes("application/json"))
+    if (!upstreamResponse.ok || contentType.includes("application/json")) {
+      detachHeadAbort()
       throw await errorFromResponse(upstreamResponse)
+    }
     if (!upstreamResponse.body) {
+      detachHeadAbort()
       const streamError = new Error("上游没有返回流（body 为空）")
       streamError.status = 502
       throw streamError
@@ -202,19 +219,10 @@ export async function runTurn(opts) {
         return finishFrame.done === true || !!finishFrame.error
       },
       renewsIdle: (framePayload) => !frameOf(framePayload).skip,
-    })
+    }).finally(detachHeadAbort)
     billedCompletionTokens += estimateTokens(accumulatedText) + estimateTokens(reasoning)
 
-    const truncated = !readOutcome.finished && !error && Boolean(accumulatedText.trim() || reasoning.trim())
-    if (truncated) {
-      error = "上游提前断开：这轮回答没有收尾标记，内容可能不完整。再发一次即可。"
-      code = "upstream_truncated"
-    }
-
     if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && attempt < maxRetry && budget > 2000) {
-      const dialogueShrank = dialogue.length < previousDialogueLength
-      const budgetBinds = dialogue.length <= budget
-      previousDialogueLength = dialogue.length
       if (dialogueShrank && budgetBinds) {
         budget = Math.max(2000, Math.floor(budget / 2))
         continue
@@ -250,8 +258,17 @@ export async function runTurn(opts) {
 
     if (holdsToolOutput) flushHeldOutput()
 
+    let truncatedNotice = ""
+    const truncated = !readOutcome.finished && !error && Boolean(accumulatedText.trim() || reasoning.trim())
+    if (truncated) {
+      code = "upstream_truncated"
+      truncatedNotice = "\n\n（上游提前断开：这轮回答没有收尾，可能不完整。再发一次即可。）"
+      onDelta(truncatedNotice)
+      streamedText += truncatedNotice
+    }
+
     return {
-      text: truncated ? "" : text,
+      text: `${text}${truncatedNotice}`,
       reasoning,
       toolCalls: error ? [] : calls,
       model,
@@ -266,6 +283,8 @@ export async function runTurn(opts) {
       sessionId: returnedSessionId,
       droppedChars,
       afterMarkers,
+      billedPromptTokens,
+      billedCompletionTokens,
     }
   }
 }

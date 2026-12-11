@@ -34,7 +34,7 @@ function storeSummary(cacheKey, summary) {
 
 async function requestSummary({ authorization, userId, dialogue, signal, fetchImpl }) {
   let summaryText = ""
-  const { res } = await postChat({
+  const { res, detachHeadAbort } = await postChat({
     authorization,
     userId,
     dialogue,
@@ -48,6 +48,7 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
   const contentType = res.headers.get("content-type") || ""
   if (!res.ok || contentType.includes("application/json") || !res.body) {
     await res.text().catch(() => "")
+    detachHeadAbort()
     return ""
   }
   let lastPayload = null
@@ -74,7 +75,7 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
       },
       renewsIdle: (framePayload) => !frameOf(framePayload).skip,
     },
-  )
+  ).finally(detachHeadAbort)
   return sawError ? "" : summaryText
 }
 

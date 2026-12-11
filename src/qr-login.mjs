@@ -1,7 +1,7 @@
 import { fetchUserId } from "./api.mjs"
 import { findBrowser, startLoginWindow } from "./cdp-login.mjs"
 import { maskPhone, normalizeCredential } from "./credential.mjs"
-import { handOffLoginFlow, releaseLoginFlow } from "./login-handoff.mjs"
+import { adoptLoginFlow, handOffLoginFlow, releaseLoginFlow } from "./login-handoff.mjs"
 
 const QR_SELECTOR = "div.qr-show.computer-view"
 const QR_POLL_TIMEOUT_MS = 240_000
@@ -56,12 +56,19 @@ export function createQrLoginMethod({
         instructions: qrInstructionsText(),
         async callback({ signal } = {}) {
           let loginWindow
-          handOffLoginFlow("qr", () => loginWindow?.stop())
+          const flowTicket = handOffLoginFlow("qr", () => loginWindow?.stop())
           try {
             loginWindow = await openWindow()
           } catch (launchError) {
+            releaseLoginFlow("qr", flowTicket)
             const launchMessage = String(launchError?.message || launchError)
             return { type: "failed", error: `登录窗口没打开。${launchMessage}` }
+          }
+          if (!adoptLoginFlow("qr", flowTicket, () => loginWindow.stop())) {
+            try {
+              loginWindow.stop()
+            } catch {}
+            return { type: "failed", error: "这条扫码登录已被后开的登录方式接管：重新点一次登录即可" }
           }
           try {
             const panelDeadline = Date.now() + panelReadyTimeoutMs
@@ -94,7 +101,7 @@ export function createQrLoginMethod({
             return successRecord
           } finally {
             loginWindow.stop()
-            releaseLoginFlow("qr")
+            releaseLoginFlow("qr", flowTicket)
           }
         },
       }

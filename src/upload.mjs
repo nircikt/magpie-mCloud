@@ -8,17 +8,51 @@ export function uploadTimeoutMs() {
 
 const MAX_REMOTE_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
-async function withOneRetry(operation, { signal } = {}) {
+function delayWithSignal(milliseconds, signal) {
+  return new Promise((resolveDelay, rejectDelay) => {
+    const abortError = () => {
+      const cancelledError = new Error("请求已取消")
+      cancelledError.name = "AbortError"
+      return cancelledError
+    }
+    if (signal?.aborted) {
+      rejectDelay(abortError())
+      return
+    }
+    const delayHandle = setTimeout(() => {
+      signal?.removeEventListener("abort", onDelayAbort)
+      resolveDelay()
+    }, milliseconds)
+    const onDelayAbort = () => {
+      clearTimeout(delayHandle)
+      rejectDelay(abortError())
+    }
+    signal?.addEventListener("abort", onDelayAbort, { once: true })
+  })
+}
+
+async function withOneRetry(operation, { signal, retryWhen } = {}) {
+  const isRetryable =
+    retryWhen ||
+    ((failureError) => {
+      const failureStatus = Number(failureError?.status) || 0
+      return failureStatus === 0 || failureStatus >= 500
+    })
   try {
     return await operation()
   } catch (firstError) {
     if (signal?.aborted || firstError?.name === "AbortError") throw firstError
-    const failureStatus = Number(firstError?.status) || 0
-    const retryable = failureStatus === 0 || failureStatus >= 500
-    if (!retryable) throw firstError
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 400))
+    if (!isRetryable(firstError)) throw firstError
+    await delayWithSignal(400, signal)
+    if (signal?.aborted) throw firstError
     return operation()
   }
+}
+
+const createIsSafeToRetry = (failureError) => {
+  if (failureError?.code === "upstream_timeout") return false
+  const failureStatus = Number(failureError?.status) || 0
+  return failureStatus === 0 || failureStatus >= 500
 }
 
 export async function remoteUrlToBuffer(url, { fetchImpl = resolveFetch(), signal } = {}) {
@@ -178,7 +212,7 @@ export async function uploadToCloud({
           parentPath,
         },
       }),
-    { signal },
+    { signal, retryWhen: createIsSafeToRetry },
   )
   const createData = createResponse.data || {}
   let fileId = String(createData.fileId || "")
@@ -255,13 +289,25 @@ export function dataUrlToBuffer(url) {
   const isBase64Payload = headerSegments.slice(1).some((segment) => segment.trim().toLowerCase() === "base64")
   const payloadText = dataUrlMatch[2]
   const maxPayloadChars = Math.ceil((MAX_REMOTE_ATTACHMENT_BYTES * 4) / 3) + 16
-  if (payloadText.length > maxPayloadChars) {
+  const compactPayload = payloadText.replace(/\s+/g, "")
+  if (compactPayload.length > maxPayloadChars) {
     throw new UpstreamError("附件超过 20MB：换一个小一点的文件", { status: 400 })
   }
+  const decodedPayload = isBase64Payload && compactPayload.includes("%") ? decodeURIComponentSafe(compactPayload) : compactPayload
+  if (isBase64Payload && !/^[A-Za-z0-9+/]*={0,2}$/.test(decodedPayload)) {
+    throw new UpstreamError("附件 data URL 的 base64 编码不合法：里面有不认识的字符", { status: 400 })
+  }
   const buffer = isBase64Payload
-    ? Buffer.from(payloadText, "base64")
+    ? Buffer.from(decodedPayload, "base64")
     : Buffer.from(decodeURIComponentSafe(payloadText), "utf8")
   if (!buffer.length) return null
+  if (isBase64Payload) {
+    const paddingCount = (decodedPayload.match(/=*$/) || [""])[0].length
+    const expectedBytes = Math.floor((decodedPayload.length * 3) / 4) - paddingCount
+    if (buffer.length !== expectedBytes) {
+      throw new UpstreamError("附件 data URL 的 base64 长度和内容对不上：文件可能被截断", { status: 400 })
+    }
+  }
   if (buffer.length > MAX_REMOTE_ATTACHMENT_BYTES) {
     throw new UpstreamError("附件超过 20MB：换一个小一点的文件", { status: 400 })
   }

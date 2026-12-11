@@ -181,9 +181,10 @@ export async function postChat({
     },
   }
   const headController = new AbortController()
+  const onCallerAbort = () => headController.abort()
   if (signal) {
     if (signal.aborted) headController.abort()
-    else signal.addEventListener("abort", () => headController.abort(), { once: true })
+    else signal.addEventListener("abort", onCallerAbort, { once: true })
   }
   let headTimer
   const headTimeout = new Promise((_, reject) => {
@@ -206,7 +207,7 @@ export async function postChat({
   } finally {
     clearTimeout(headTimer)
   }
-  return { res: httpResponse, body: requestBody }
+  return { res: httpResponse, body: requestBody, detachHeadAbort: () => signal?.removeEventListener("abort", onCallerAbort) }
 }
 
 export async function getAccountConfig({ authorization, userId, fetchImpl = resolveFetch(), signal } = {}) {

@@ -33,7 +33,7 @@ const CARD_TEXT = /功能推荐卡片|推荐以下功能|为您推荐|为你推�
 const QUOTA_TEXT = /(额度|权益|token).{0,10}(不足|用完|耗尽|已用尽|已耗尽)|insufficient.{0,12}(quota|credit|balance)|quota.{0,12}(exceeded|exhausted)|余额不足/i
 const NETWORK_TEXT = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|network|socket hang up|other side closed/i
 
-const KEPT_HEADER = Object.freeze({ "X-Magpie-Sign-In": "kept" })
+export const KEPT_HEADER = Object.freeze({ "X-Magpie-Sign-In": "kept" })
 
 const RETRY_AFTER_CAP_SECONDS = 60
 const RETRY_AFTER_DEFAULT_SECONDS = 20

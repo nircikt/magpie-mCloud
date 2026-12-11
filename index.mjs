@@ -14,7 +14,7 @@ import { AI_BASE, fetchUserId, verifyAuthorization } from "./src/api.mjs"
 import { LOGIN_PAGE, findBrowser, startLoginWindow } from "./src/cdp-login.mjs"
 import { estimateTokens, runTurn } from "./src/chat.mjs"
 import { accountLabel, isExpired, maskPhone, normalizeCredential } from "./src/credential.mjs"
-import { CODES, errorResponse, jsonError, notImplemented, signInRequired } from "./src/errors.mjs"
+import { CODES, KEPT_HEADER, errorResponse, jsonError, notImplemented, signInRequired } from "./src/errors.mjs"
 import { ICON } from "./src/icon.mjs"
 import { PROVIDER, PROVIDER_NAME, fallbackModels, fromAccountConfig } from "./src/models.mjs"
 import { contentToText } from "./src/prompt.mjs"
@@ -71,12 +71,16 @@ async function collectAttachment({ authorization, messages, signal }) {
   }
 
   for (const [partIndex, contentPart] of lastUser.content.entries()) {
+    const partType = contentPart?.type
+    const isAttachmentPart =
+      partType === "image_url" || partType === "image" || partType === "file" || partType === "input_file"
+    if (!isAttachmentPart) continue
     if (fileList.length >= MAX_ATTACHMENTS) {
       unreadableParts.push("超过单轮附件上限的部分")
       unreadableIndexes.add(partIndex)
       continue
     }
-    if (contentPart?.type === "image_url" || contentPart?.type === "image") {
+    if (partType === "image_url" || partType === "image") {
       const imageUrl = imageUrlOf(contentPart)
       if (!imageUrl) {
         unreadableParts.push("一张图片（没有内容）")
@@ -178,8 +182,25 @@ async function readAuthSafe(getAuth) {
   try {
     return await getAuth()
   } catch {
-    return null
+    return undefined
   }
+}
+
+async function credentialFromHost(getAuth) {
+  const rawAuth = await readAuthSafe(getAuth)
+  if (rawAuth === undefined)
+    return {
+      ok: false,
+      missing: false,
+      response: jsonError(
+        503,
+        "读账号凭据失败：宿主没有把账号交出来。重发一次；还不行就重新登录这个插件一次。",
+        CODES.upstreamUnavailable,
+        undefined,
+        KEPT_HEADER,
+      ),
+    }
+  return credentialOf(rawAuth)
 }
 
 const expiryConfirmations = (globalThis.__magpieMcloudExpiryConfirm ??= new Map())
@@ -438,7 +459,7 @@ export const LingxiPlugin = async (_input, options) => {
               }
             })()
 
-            const credentialState = credentialOf(await readAuthSafe(getAuth))
+            const credentialState = await credentialFromHost(getAuth)
             if (!credentialState.ok) return credentialState.response
             const credential = credentialState.credential
             if (await expiredForReal(credential, init?.signal)) return expiredResponse(credential)
@@ -844,7 +865,7 @@ export const LingxiPlugin = async (_input, options) => {
       },
 
       async usage(getAuth, { signal } = {}) {
-        const credentialState = credentialOf(await readAuthSafe(getAuth))
+        const credentialState = await credentialFromHost(getAuth)
         if (!credentialState.ok) {
           const failureText = await credentialState.response.text().catch(() => "")
           let failureMessage = ""

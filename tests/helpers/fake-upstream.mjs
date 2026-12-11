@@ -90,9 +90,10 @@ export async function startFakeUpstream(opts = {}) {
         return responseObject.end(JSON.stringify({ success: false, message: "上传服务暂时不可用" }))
       }
       const host = requestObject.headers.host
+      const createdFileId = opts.fileIdFactory ? String(opts.fileIdFactory()) : "f-test-1"
       const fileCreateData = rapidUploadEnabled
-        ? { fileId: "f-test-1", rapidUpload: true }
-        : { fileId: "f-test-1", uploadId: "up-1", partInfos: [{ partNumber: 1, uploadUrl: `http://${host}/put/f-test-1` }] }
+        ? { fileId: createdFileId, rapidUpload: true }
+        : { fileId: createdFileId, uploadId: "up-1", partInfos: [{ partNumber: 1, uploadUrl: `http://${host}/put/${createdFileId}` }] }
       responseObject.writeHead(200, { "content-type": "application/json" })
       return responseObject.end(JSON.stringify({ success: true, data: fileCreateData }))
     }

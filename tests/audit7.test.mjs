@@ -103,16 +103,22 @@ test("长 JWT 走 JWT 分支，不被 400 字符的令牌字符类截断", () =>
   assert.equal(candidates[0].token, longJwt)
 })
 
-test("login-handoff：换登录方式时只停掉上一个，且同名不误停", () => {
+test("login-handoff：换登录方式时停掉上一个，同名重开也停旧的，旧流程不误清新流程", () => {
   const stoppedNames = []
   registerLoginFlow({ name: "sms", stop: () => stoppedNames.push("sms") })
-  assert.equal(handOffLoginFlow("qr", () => stoppedNames.push("qr")), "sms")
-  assert.deepEqual(stoppedNames, ["sms"])
-  registerLoginFlow({ name: "qr", stop: () => stoppedNames.push("qr") })
-  assert.equal(handOffLoginFlow("qr", () => stoppedNames.push("qr-again")), "")
-  assert.deepEqual(stoppedNames, ["sms"])
-  releaseLoginFlow("qr")
-  assert.equal(handOffLoginFlow("sms", () => stoppedNames.push("sms-again")), "")
+  const qrTicket = handOffLoginFlow("qr", () => stoppedNames.push("qr"))
+  assert.deepEqual(stoppedNames, ["sms"], "换方式时必须停掉上一个")
+  assert.equal(typeof qrTicket, "number")
+
+  registerLoginFlow({ name: "qr", stop: () => stoppedNames.push("qr-old") })
+  handOffLoginFlow("qr", () => stoppedNames.push("qr-new"))
+  assert.deepEqual(stoppedNames, ["sms", "qr-old"], "同一个方式重开也要停掉旧窗口")
+
+  const liveTicket = handOffLoginFlow("qr", () => stoppedNames.push("qr-live"))
+  assert.equal(releaseLoginFlow("qr", qrTicket), false, "旧流程带着过期票不能清新流程")
+  assert.equal(releaseLoginFlow("qr", liveTicket), true)
+  assert.equal(releaseLoginFlow("qr", liveTicket), false, "已经释放过就不能再触发")
+  assert.deepEqual(stoppedNames, ["sms", "qr-old", "qr-new"], "后来的 hand-off 停掉上一个，自己的 stop 留在下次换手时才跑")
 })
 
 test("upstream_truncated 映射成 502，并保留账号", async () => {
@@ -219,19 +225,23 @@ test("摘要：一个调用方取消不影响同前缀的另一个调用方", as
   assert.ok(firstResult === "" || firstResult?.name === "AbortError" || firstResult?.name === "Error")
 })
 
-test("截断：上游给了文本却没有收尾帧 → 报 upstream_truncated，不回半截正文", async () => {
+test("截断：给了文本却没有收尾帧 → 正文留下并追一句提示，不报失败", async () => {
   fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
     responseObject.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" })
     responseObject.write(frame("写了一半就断开"))
     responseObject.end()
   })
+  const streamedChunks = []
   const turnResult = await runTurn({
     authorization: TOKEN,
     userId: "u1",
     messages: [{ role: "user", content: "说点什么" }],
     budget: 38000,
+    onDelta: (textChunk) => streamedChunks.push(textChunk),
   })
-  assert.equal(turnResult.error.includes("没有收尾标记"), true)
   assert.equal(turnResult.code, "upstream_truncated")
-  assert.equal(turnResult.text, "")
+  assert.equal(turnResult.error, "")
+  assert.match(turnResult.text, /写了一半就断开/, "已经生成的内容不能丢")
+  assert.match(turnResult.text, /上游提前断开/)
+  assert.equal(streamedChunks.join("").includes("上游提前断开"), true, "流式也要看到提示")
 })

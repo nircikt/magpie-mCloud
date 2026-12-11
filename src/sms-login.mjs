@@ -2,7 +2,7 @@ import { fetchUserId } from "./api.mjs"
 import { findBrowser, startLoginWindow } from "./cdp-login.mjs"
 import { maskPhone, normalizeCredential } from "./credential.mjs"
 import { loginPanelFromPageProbe } from "./page-probe.mjs"
-import { handOffLoginFlow, releaseLoginFlow } from "./login-handoff.mjs"
+import { adoptLoginFlow, handOffLoginFlow, releaseLoginFlow } from "./login-handoff.mjs"
 
 const AUTHORIZATION_KEY = "authorization"
 const FLOW_LIFETIME_MS = 10 * 60_000
@@ -222,8 +222,20 @@ export function createSmsLoginMethod({
       closeFlow(pendingFlow)
       if (process.env.MCLOUD_DISABLE_CDP === "1") throw new Error(BROWSER_DISABLED_TEXT)
       if (!findBrowserExecutable(process.env)) throw new Error("没找到 Chrome/Edge：装一个，或用 MCLOUD_BROWSER_EXE 指定路径")
-      handOffLoginFlow("sms", () => closeFlow(pendingFlow, "新的登录方式已开始，短信登录作废"))
-      const loginWindow = await openWindow()
+      const handoffTicket = handOffLoginFlow("sms", () => closeFlow(pendingFlow, "新的登录方式已开始，短信登录作废"))
+      let loginWindow
+      try {
+        loginWindow = await openWindow()
+      } catch (windowError) {
+        releaseLoginFlow("sms", handoffTicket)
+        throw windowError
+      }
+      if (!adoptLoginFlow("sms", handoffTicket, () => closeFlow(pendingFlow, "新的登录方式已开始，短信登录作废"))) {
+        try {
+          loginWindow.stop()
+        } catch {}
+        return smsCodePrompt("这条短信登录已被后开的登录方式接管：重新发起登录即可")
+      }
       lastFailureMessage = ""
       pendingFlow = {
         stage: "phone",
@@ -232,6 +244,7 @@ export function createSmsLoginMethod({
         createdAt: now(),
         expiresAt: now() + FLOW_LIFETIME_MS,
         credential: null,
+        handoffTicket,
         failure: "",
       }
       return mobilePrompt()
@@ -273,7 +286,7 @@ export function createSmsLoginMethod({
     const failureMessage = flow?.failure || lastFailureMessage || "短信登录未完成，请重新登录"
     pendingFlow = null
     closeFlow(flow, completedCredential ? "" : failureMessage)
-    releaseLoginFlow("sms")
+    releaseLoginFlow("sms", flow?.handoffTicket)
     if (!completedCredential?.authorizationText) return { type: "failed", error: failureMessage }
     lastFailureMessage = ""
     const maskedPhone = maskPhone(completedCredential.phone) || "移动云盘"
