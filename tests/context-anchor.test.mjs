@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { buildDialogue } from "../src/prompt.mjs"
+import { buildDialogue, buildSystemPrompt } from "../src/prompt.mjs"
 import { basicToken, frame, startFakeUpstream, stopFrame } from "./helpers/fake-upstream.mjs"
 const upstream = await startFakeUpstream()
 for (const key of ["MCLOUD_AI_BASE","MCLOUD_USER_BASE","MCLOUD_BENEFIT_BASE","MCLOUD_PERSONAL_BASE"]) process.env[key] = upstream.url
@@ -18,6 +18,7 @@ for (const [taskLength, toolLength, budget] of [[8000,60000,14000],[3000,12000,1
 }
 test("loader retains task after oversized tool output and overlimit retry", async () => {
   let sentDialogue = ""
+  let sentPrompt = ""
   let attempts = 0
   upstream.setChatHandler((requestBody, _requestObject, responseObject) => {
     attempts++
@@ -26,6 +27,7 @@ test("loader retains task after oversized tool output and overlimit retry", asyn
     else { responseObject.write(frame("FIXED")); responseObject.write(stopFrame()) }
     responseObject.end()
     sentDialogue = requestBody.dialogueInput.dialogue
+    sentPrompt = requestBody.dialogueInput.prompt
   })
   const hooks = await LingxiPlugin({})
   const loader = await hooks.auth.loader(async () => ({type:"api",key:basicToken({secret:"audit25-secret"})}))
@@ -34,6 +36,31 @@ test("loader retains task after oversized tool output and overlimit retry", asyn
   assert.equal(attempts,2)
   assert.match(sentDialogue,/TASK_ANCHOR repair add/)
   assert.match(sentDialogue,/output/)
+  assert.match(sentPrompt,/当前用户任务/)
+  assert.match(sentPrompt,/TASK_ANCHOR repair add/)
+})
+test("prompt task block appears only with currentTask", () => {
+  const withTask = buildSystemPrompt({system:"persona", currentTask:"TASK_X do it"})
+  assert.match(withTask,/当前用户任务/)
+  assert.match(withTask,/TASK_X do it/)
+  const withoutTask = buildSystemPrompt({system:"persona"})
+  assert.ok(!withoutTask.includes("当前用户任务"))
+})
+test("loader without budget pressure keeps prompt unchanged", async () => {
+  let sentPrompt = ""
+  upstream.setChatHandler((requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, {"content-type":"text/event-stream"})
+    responseObject.write(frame("OK"))
+    responseObject.write(stopFrame())
+    responseObject.end()
+    sentPrompt = requestBody.dialogueInput.prompt
+  })
+  const hooks = await LingxiPlugin({})
+  const loader = await hooks.auth.loader(async () => ({type:"api",key:basicToken({secret:"audit25-secret"})}))
+  const response = await loader.fetch(loader.baseURL+"/chat/completions", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model:"huoshan_deepseek_v4_1_flash",stream:false,messages:[{role:"system",content:"Keep instructions"},{role:"user",content:"small task"}]})})
+  assert.equal(response.status,200)
+  assert.ok(!sentPrompt.includes("当前用户任务"))
+  assert.match(sentPrompt,/Keep instructions/)
 })
 test("oversized single task stays inside budget with both ends", () => {
   const result = buildDialogue([{role:"user",content:"TASK_START " + "context ".repeat(5000) + " TASK_END"}], {budget:14000})

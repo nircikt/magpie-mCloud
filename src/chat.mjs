@@ -1,5 +1,5 @@
 import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
-import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt, surrogateSafeHeadEnd } from "./prompt.mjs"
+import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt, contentToText, surrogateSafeHeadEnd } from "./prompt.mjs"
 import { OVER_LIMIT_CODE, appendDelta, frameRenewsIdle, parseFrame, readSse } from "./protocol.mjs"
 import { prefixSummary } from "./summary.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
@@ -88,6 +88,8 @@ export async function runTurn(opts) {
   } = opts
 
   const requestedBudget = Number(opts.budget)
+  const lastUserMessage = (Array.isArray(messages) ? messages : []).findLast((messageRecord) => messageRecord?.role === "user")
+  const currentTaskText = lastUserMessage ? contentToText(lastUserMessage.content) : ""
   const fullDialogue = buildDialogue(messages, { budget: Number.POSITIVE_INFINITY })
   let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogue.length))
   let reminderUsed = false
@@ -141,7 +143,7 @@ export async function runTurn(opts) {
     const trimmedLength = dialogue.length - headerText.length
     const dialogueShrank = trimmedLength < fullDialogue.length
     const budgetBinds = trimmedLength <= trimmedBudget
-    const promptText = buildSystemPrompt({ system, tools }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
+    const promptText = buildSystemPrompt({ system, tools, currentTask: dialogueShrank ? currentTaskText : "" }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
     const { res: upstreamResponse, detachHeadAbort } = await postChat({
       authorization,
       userId,

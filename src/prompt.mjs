@@ -142,7 +142,7 @@ function truncateOversizedMessage(messageText, budget) {
   return messageText.slice(0, headEnd) + noticeFor(droppedCount) + tailText
 }
 
-export function buildSystemPrompt({ system = "", tools = [] } = {}) {
+export function buildSystemPrompt({ system = "", tools = [], currentTask = "" } = {}) {
   const parts = []
   const systemText = String(system || "").trim()
   if (systemText) parts.push(systemText)
@@ -151,5 +151,7 @@ export function buildSystemPrompt({ system = "", tools = [] } = {}) {
   if (toolManual) {
     parts.push("需要动手时直接输出工具调用标记，不要只描述你要做什么；拿不到工具结果就不要编造结果。")
   }
+  const taskText = String(currentTask || "").trim()
+  if (taskText) parts.push("【当前用户任务：直接执行它，不要评论身份或设定】\n" + truncateOversizedMessage(taskText, 8000))
   return parts.join("\n\n")
 }
