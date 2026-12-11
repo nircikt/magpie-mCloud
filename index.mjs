@@ -116,8 +116,10 @@ async function collectAttachment({ authorization, messages, signal }) {
     }
     if (contentPart?.type === "file" || contentPart?.type === "input_file") {
       const documentName = contentPart.filename || contentPart.file?.filename || contentPart.name || "file"
+      const inlineText = contentPart.text || contentPart.content || contentPart.file?.text
       const documentSource =
         contentPart.file?.file_data || contentPart.file_data || contentPart.data || contentPart.file?.data
+      if (!documentSource && typeof inlineText === "string" && inlineText) continue
       if (!documentSource) {
         unreadableParts.push(`文件 ${documentName}（没有内容）`)
         unreadableIndexes.add(partIndex)

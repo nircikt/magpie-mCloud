@@ -22,7 +22,10 @@ export function contentToText(content) {
       continue
     }
     if (!contentPart || typeof contentPart !== "object") continue
-    if ((contentPart.type === "text" || contentPart.type === "input_text") && typeof contentPart.text === "string")
+    if (
+      (contentPart.type === "text" || contentPart.type === "input_text" || contentPart.type === "output_text") &&
+      typeof contentPart.text === "string"
+    )
       parts.push(contentPart.text)
     else if (contentPart.type === "image_url" || contentPart.type === "image") parts.push("[图片]")
     else if (contentPart.type === "file" || contentPart.type === "input_file") {

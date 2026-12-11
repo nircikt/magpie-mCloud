@@ -42,7 +42,7 @@ test("摘要请求留在模型上限内：9000 上限的模型收到的摘要对
   const prefixText = "旧对话：".repeat(4000)
   const summaryText = await prefixSummary({ authorization, userId: "u-audit9", prefixText, budget: 9000 })
   assert.match(summaryText, /摘要正文/)
-  assert.match(summaryText, /仅覆盖被裁前文的后 \d+ 字符/)
+  assert.match(summaryText, /最旧与最新两端/)
   const summaryDialogueLength = dialogueLengthOf(fakeUpstream.chats().at(-1))
   assert.ok(summaryDialogueLength <= 9000, `摘要对话要留在上限内，实际 ${summaryDialogueLength}`)
   assert.ok(summaryDialogueLength > 7000, `摘要要用满可用的上限，实际 ${summaryDialogueLength}`)

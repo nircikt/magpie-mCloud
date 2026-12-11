@@ -81,7 +81,7 @@ test("摘要：错误帧之后的残缺正文不当成功缓存", async () => {
   fakeUpstream.setChatHandler(null)
 })
 
-test("摘要：超长前缀覆盖尾部而不是头部，最近的前文优先", async () => {
+test("摘要：超长前缀同时覆盖头部与尾部", async () => {
   let capturedDialogue = ""
   fakeUpstream.setChatHandler((requestBody, _requestObject, responseObject) => {
     capturedDialogue = requestBody.dialogueInput.dialogue
@@ -95,8 +95,8 @@ test("摘要：超长前缀覆盖尾部而不是头部，最近的前文优先",
   const prefixText = `${headNeedle}\n${"填".repeat(60_000)}\n${tailNeedle}`
   const summary = await prefixSummary({ authorization: `${TOKEN}#tail`, userId: "u-1", prefixText })
   assert.ok(capturedDialogue.includes(tailNeedle), "被裁前缀的尾部必须进摘要请求")
-  assert.ok(!capturedDialogue.includes(headNeedle), "头部超出覆盖区时舍弃头部")
-  assert.match(summary, /后 \d+ 字符/, "覆盖范围要如实说明是后段")
+  assert.ok(capturedDialogue.includes(headNeedle), "首条事实必须进摘要请求")
+  assert.match(summary, /最旧与最新两端/, "覆盖范围要如实说明")
   fakeUpstream.setChatHandler(null)
 })
 

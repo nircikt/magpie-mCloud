@@ -113,11 +113,25 @@ function waitForSharedSummary(sharedTask, signal) {
   })
 }
 
+const OLDEST_SHARE = 0.35
+const COVERAGE_GAP_NOTICE = "\n…（中段对话省略）…\n"
+
+function coverOldestAndNewest(sourceText, usableLength) {
+  if (sourceText.length <= usableLength) return sourceText
+  const gapLength = COVERAGE_GAP_NOTICE.length
+  const budgetForEnds = Math.max(0, usableLength - gapLength)
+  const oldestLength = Math.floor(budgetForEnds * OLDEST_SHARE)
+  const newestLength = budgetForEnds - oldestLength
+  const oldestText = sourceText.slice(0, surrogateSafeHeadEnd(sourceText, oldestLength))
+  const newestText = sourceText.slice(surrogateSafeTailStart(sourceText, sourceText.length - newestLength))
+  return oldestText + COVERAGE_GAP_NOTICE + newestText
+}
+
 export async function prefixSummary({ authorization, userId, prefixText, budget, signal, fetchImpl = resolveFetch() } = {}) {
   const sourceText = String(prefixText || "")
   if (!sourceText.trim()) return ""
   const instruction =
-    "把下面这段对话历史压缩成不超过 1200 字的要点摘要。必须保留：所有数字、编号、日期、金额、人名、地名、文件名、用户偏好与已做出的决定。只输出摘要正文，不要开场白。\n\n"
+    "把下面这段对话历史压缩成不超过 1200 字的要点摘要。必须保留：所有数字、编号、日期、金额、人名、地名、文件名、用户偏好与已做出的决定，尤其是开头用户给出的事实与约定。只输出摘要正文，不要开场白。\n\n"
   const requestedLength = Number(budget)
   const dialogueCeiling = Number.isFinite(requestedLength) && requestedLength > 0 ? Math.min(MAX_BUDGET, requestedLength) : MAX_BUDGET
   const usableLength = Math.max(0, dialogueCeiling - instruction.length)
@@ -127,7 +141,7 @@ export async function prefixSummary({ authorization, userId, prefixText, budget,
   const pendingSummary = inflightSummaries.get(cacheKey)
   if (pendingSummary) return waitForSharedSummary(pendingSummary, signal)
 
-  const coveredText = sourceText.slice(surrogateSafeTailStart(sourceText, sourceText.length - usableLength))
+  const coveredText = coverOldestAndNewest(sourceText, usableLength)
   const dialogue = instruction + coveredText
   const summaryTask = (async () => {
     let summaryText = ""
@@ -145,7 +159,7 @@ export async function prefixSummary({ authorization, userId, prefixText, budget,
       return ""
     }
     if (sourceText.length > usableLength) {
-      summary += `\n（本摘要仅覆盖被裁前文的后 ${usableLength} 字符，共 ${sourceText.length} 字符，更早内容缺失。）`
+      summary += `\n（本摘要覆盖被裁前文的最旧与最新两端，共 ${sourceText.length} 字符，中段内容缺失。）`
     }
     storeSummary(cacheKey, summary)
     return summary
