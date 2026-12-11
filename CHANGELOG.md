@@ -1,3 +1,11 @@
+## 0.4.10 — 2026-12-11
+
+第二十轮全面自检：两路独立只读审计（A：protocol/api/upload SSE 帧解析·空闲看门狗·重试超时 abort·HTTP 构造·getUser 回退·上传边界；B：cdp-login/page-probe/sms-login/qr-login 登录状态机·CDP 生命周期·代理矩阵·候选提取）+ 自做 protocol 帧解析与 readSse 对抗性分块模糊测试。A 路 15 探针零确认 bug；B 路已重新催活待回报；自做 parseFrame 5000 次零异常、appendDelta 1000 次零错、readSse 3000 次随机分块发现 804 处偏差，定位到 CRLF 跨分块确定性缺陷并修复，新增 6 条回归测试（audit20），全套 398 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。
+
+- **readSse 行缓冲在 CRLF 被网络分块从中间切开时误插入空行导致多行 data 事件拆散（B1）**。`src/protocol.mjs` 的 readSse 将每个 chunk decode 后追加 lineBuffer，再按 `/\r\n|\r|\n/` 分割。当上游以 CRLF 换行且网络分块恰好落在 `\r` 与 `\n` 之间时，前一块末尾的 lone `\r` 被正则匹配为一个行结束符（产生一个空行 → flushEvent），下一块开头的 `\n` 又被匹配为另一个行结束符，导致一个多行 data 事件被拆成两个独立事件下发给 onPayload。实测：假上游发送 `data: A\r\ndata: B\r\n\r\n`，在 `\r` 后精确切块，修复前收到 `["A","B"]`（应为 `["A\nB"]`），finish 帧同理被吞并导致 `finished=false`；单块 CRLF、LF-only、CR-only 均正确。修复：新增 `pendingCarriageReturn` 标志，decode 后若上一块以 `\r` 结尾且当前块以 `\n` 开头，丢弃该 `\n`（它是 CRLF 的后半而非新空行）。实测：同一切分方式修复后收到 `["A\nB","[DONE]"]` 且 `finished=true`；三事件 CRLF 跨分块、无收尾帧等形态均正确。
+
+审计另核对通过（非 bug）：parseFrame 对畸形 JSON、非 JSON 文本、success:false 错误帧、card 检测、嵌套字段别名均无异常抛出；appendDelta 传入 null/undefined/number 返回原值；frameRenewsIdle sessionId-only 帧续期、skip/done 帧不续期；空闲看门狗超时无数据抛 upstream_timeout 504；finish 帧检测后提前退出循环；api.mjs positiveMs 边界值截断、postJson 重试计数与 abort 清理无泄漏、fetchUserId v1→v2 降级仅 404/405 触发、head timeout 竞态 cancel 无害；upload.mjs dataUrlToBuffer 大小边界/base64 mod4==1/非法字符/空 buffer、remoteUrlToBuffer SSRF 非 http(s) 拒绝/超 20MB 拒绝、PUT 500 幂等重试一次/create 400 不重试、缓存键 authorization+hash+name 隔离均正确。观察项（AI_BASE import 捕获 vs call-time env 差异、upload Content-Type 大写 MIME 查找 fallback 空扩展名、partial data 行首续期条件需 trimStart 匹配）按设计保留。
+
 ## 0.4.9 — 2026-12-11
 
 第十九轮全面自检：两路独立只读审计（A：prompt/tools/chat/summary 对话预算与工具流；B：usage/account/models/upload/errors/credential/index 装配）+ 自做工具流模糊测试。B 路 7 探针约 256 项检查零确认 bug；A 路 6 探针 445 项检查确认 2 个 bug；自做分割器 4000 次随机分块零标记泄漏、提取器 4000 次零坏调用、10 个真实形态用例全过。两个确认 bug 全部修复，新增 9 条回归测试（audit19），全套 392 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。

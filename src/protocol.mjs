@@ -99,6 +99,7 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
   const reader = body.getReader()
   const textDecoder = new TextDecoder()
   let lineBuffer = ""
+  let pendingCarriageReturn = false
   let finished = false
   let pendingDataLines = []
   let idleDeadline = Date.now() + idleMs
@@ -143,6 +144,8 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
     const { done, value } = readResult
     if (done) break
     lineBuffer += textDecoder.decode(value, { stream: true })
+    if (pendingCarriageReturn && lineBuffer.startsWith("\n")) lineBuffer = lineBuffer.slice(1)
+    pendingCarriageReturn = lineBuffer.endsWith("\r")
     const lines = lineBuffer.split(/\r\n|\r|\n/)
     lineBuffer = lines.pop() ?? ""
     if (lineBuffer.trimStart().startsWith("data:")) idleDeadline = Date.now() + idleMs
