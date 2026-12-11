@@ -1,3 +1,9 @@
+## 0.4.12 (2026-12-12)
+
+### 修复
+
+- **流式 delta 孤立低代理致 U+FFFD 乱码**：`createMarkerSplitter` 前缀匹配回退边界后未做代理安全检查，当 emoji 与工具标记前缀在同一帧到达时，delta 可能以孤立低代理结尾，序列化为 UTF-8 即变 U+FFFD。`surrogateSafeBoundaryEnd` 新增对尾随孤立低代理（`0xdc00-0xdfff`，且前一码元非配对高代理）的循环回退。实测案例：单帧 `text="答😀<tool_c"`，修复前 delta=`"答\ude00"`（孤立低代理），修复后 delta=`"答"`（留待下一帧完整发出 `"😀<tool_c…"`）。全量 404/404 pass。
+
 ## 0.4.11 — 2026-12-12
 
 乱码专项修复：修复流式输出在上游把 emoji 拆入两个 frame 时出现的 U+FFFD 乱码。

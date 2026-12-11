@@ -39,8 +39,15 @@ function surrogateSafeBoundaryEnd(sourceText, boundary, floor = 0) {
   let bounded = Math.max(floor, Math.min(boundary, sourceText.length))
   while (bounded > floor) {
     const previousCode = sourceText.charCodeAt(bounded - 1)
-    if (previousCode >= 0xd800 && previousCode <= 0xdbff) bounded--
-    else break
+    if (previousCode >= 0xd800 && previousCode <= 0xdbff) {
+      bounded--
+    } else if (previousCode >= 0xdc00 && previousCode <= 0xdfff) {
+      const twoBefore = bounded >= 2 ? sourceText.charCodeAt(bounded - 2) : 0
+      if (!(twoBefore >= 0xd800 && twoBefore <= 0xdbff)) bounded--
+      else break
+    } else {
+      break
+    }
   }
   return bounded
 }
