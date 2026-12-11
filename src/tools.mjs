@@ -35,6 +35,16 @@ export function renderToolManual(tools) {
   ].join("\n")
 }
 
+function surrogateSafeBoundaryEnd(sourceText, boundary, floor = 0) {
+  let bounded = Math.max(floor, Math.min(boundary, sourceText.length))
+  while (bounded > floor) {
+    const previousCode = sourceText.charCodeAt(bounded - 1)
+    if (previousCode >= 0xd800 && previousCode <= 0xdbff) bounded--
+    else break
+  }
+  return bounded
+}
+
 export function createMarkerSplitter({ enabled = true } = {}) {
   let fullText = ""
   let emittedLength = 0
@@ -72,13 +82,14 @@ export function createMarkerSplitter({ enabled = true } = {}) {
           }
         }
       }
+      safeEnd = surrogateSafeBoundaryEnd(fullText, safeEnd, emittedLength)
       if (safeEnd <= emittedLength) return ""
       const deltaText = fullText.slice(emittedLength, safeEnd)
       emittedLength = safeEnd
       return deltaText
     },
     flush() {
-      const safeEnd = enabled && markerIndex >= 0 ? markerIndex : fullText.length
+      const safeEnd = surrogateSafeBoundaryEnd(fullText, enabled && markerIndex >= 0 ? markerIndex : fullText.length, emittedLength)
       if (safeEnd <= emittedLength) return ""
       const deltaText = fullText.slice(emittedLength, safeEnd)
       emittedLength = safeEnd

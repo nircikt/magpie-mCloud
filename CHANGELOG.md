@@ -1,3 +1,11 @@
+## 0.4.11 — 2026-12-12
+
+乱码专项修复：修复流式输出在上游把 emoji 拆入两个 frame 时出现的 U+FFFD 乱码。
+
+- **流式 delta 不再携带孤立代理（乱码根因）**。`src/tools.mjs` 的 `createMarkerSplitter` 按码元切片逐帧发射，发射边界落在高代理与低代理之间时，发出的 delta 以孤立高代理结尾（下一帧又以孤立低代理开头），宿主把每个 delta 单独序列化为 UTF-8 的 SSE 帧时产生 U+FFFD 乱码。实测：假上游第一帧 text=`你好\uD83D`、第二帧 text=`\uDE00世界`，修复前两个 delta 分别为 `"你好\ud83d"` 与 `"\ude00世界"`，均含孤立代理；拼接整串虽完好（`你好😀世界`），但逐帧序列化即乱码。修复：新增本地 `surrogateSafeBoundaryEnd`，在 push 与 flush 的发射边界上回退所有尾随孤立高代理（循环回退，不低于已发射位置），孤立高代理留待与后续低代理合并后一起发出；工具输出路径的 heldOutput 经同一发射边界同样受益。实测修复后 delta 依次为 `"你好"`、`"😀世界"`，孤立代理数为 0，拼接串完好；完整 emoji 不拆分、工具输出路径、连续多个孤立高代理（highA+highB 均不发射， lows 到达后成对发出）均验证通过。新增 5 条回归测试（audit22），全套 403 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。
+
+修复过程中由新增回归测试发现并一并修正：最初版本只回退最后一个尾随高代理，连续两个孤立高代理（如两个 emoji 的高半同时到达、低半未到）时仍会发射前一个孤立高代理；改为循环回退全部尾随高代理后该用例通过。
+
 ## 0.4.10 — 2026-12-11
 
 第二十轮全面自检：两路独立只读审计（A：protocol/api/upload SSE 帧解析·空闲看门狗·重试超时 abort·HTTP 构造·getUser 回退·上传边界；B：cdp-login/page-probe/sms-login/qr-login 登录状态机·CDP 生命周期·代理矩阵·候选提取）+ 自做 protocol 帧解析与 readSse 对抗性分块模糊测试。A 路 15 探针零确认 bug；B 路已重新催活待回报；自做 parseFrame 5000 次零异常、appendDelta 1000 次零错、readSse 3000 次随机分块发现 804 处偏差，定位到 CRLF 跨分块确定性缺陷并修复，新增 6 条回归测试（audit20），全套 398 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。
