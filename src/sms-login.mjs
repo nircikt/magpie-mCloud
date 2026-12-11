@@ -116,6 +116,7 @@ export function createSmsLoginMethod({
     const handsOffDeadline = now() + HANDS_OFF_MS
     for (;;) {
       if (flow.stage === "closed" || !flow.loginWindow) return null
+      if (loginWindow.exited === true) return null
       if (loginWindow.smsSendRequested?.() === true) return loginWindow.readPanel().catch(() => null)
       const panel = await loginWindow.readPanel().catch(() => null)
       const captchaShown = panel && panel.captchaNodes > 0
@@ -231,9 +232,11 @@ export function createSmsLoginMethod({
         throw windowError
       }
       if (!adoptLoginFlow("sms", handoffTicket, () => closeFlow(pendingFlow, "新的登录方式已开始，短信登录作废"))) {
-        try {
-          loginWindow.stop()
-        } catch {}
+        if (!loginWindow.reusedBrowser) {
+          try {
+            loginWindow.stop()
+          } catch {}
+        }
         return smsCodePrompt("这条短信登录已被后开的登录方式接管：重新发起登录即可")
       }
       lastFailureMessage = ""

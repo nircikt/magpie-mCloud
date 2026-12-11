@@ -5,14 +5,18 @@ export function benefitBase() {
 }
 
 export function formatTokens(tokenCount) {
-  if (tokenCount === null || tokenCount === undefined || (typeof tokenCount === "string" && !tokenCount.trim())) return "--"
+  if (tokenCount === null || tokenCount === undefined) return "--"
+  if (typeof tokenCount !== "number" && typeof tokenCount !== "string") return "--"
+  if (typeof tokenCount === "string" && !tokenCount.trim()) return "--"
   const numericValue = Number(tokenCount)
   if (!Number.isFinite(numericValue)) return "--"
-  if (Math.abs(numericValue) >= 1e8) {
-    const hundredMillionUnits = numericValue / 1e8
-    return `${hundredMillionUnits > 9999 ? "9999+" : Math.round(hundredMillionUnits * 10) / 10}亿`
+  const signPrefix = numericValue < 0 ? "-" : ""
+  const magnitude = Math.abs(numericValue)
+  if (magnitude >= 1e8) {
+    const hundredMillionUnits = magnitude / 1e8
+    return `${signPrefix}${hundredMillionUnits > 9999 ? "9999+" : Math.round(hundredMillionUnits * 10) / 10}亿`
   }
-  if (Math.abs(numericValue) >= 1e4) return `${Math.round(Math.min(numericValue / 1e4, 9999.9) * 10) / 10}万`
+  if (magnitude >= 1e4) return `${signPrefix}${Math.round(Math.min(magnitude / 1e4, 9999.9) * 10) / 10}万`
   return String(Math.round(numericValue))
 }
 

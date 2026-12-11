@@ -65,14 +65,17 @@ export function createQrLoginMethod({
             return { type: "failed", error: `登录窗口没打开。${launchMessage}` }
           }
           if (!adoptLoginFlow("qr", flowTicket, () => loginWindow.stop())) {
-            try {
-              loginWindow.stop()
-            } catch {}
+            if (!loginWindow.reusedBrowser) {
+              try {
+                loginWindow.stop()
+              } catch {}
+            }
             return { type: "failed", error: "这条扫码登录已被后开的登录方式接管：重新点一次登录即可" }
           }
           try {
             const panelDeadline = Date.now() + panelReadyTimeoutMs
             for (;;) {
+              if (loginWindow.exited === true) return { type: "failed", error: "登录窗口已关闭：登录没完成，重新点一次登录即可" }
               const panel = await loginWindow.readPanel().catch(() => null)
               if (panel && (panel.phoneInputs > 0 || panel.loginButton > 0)) break
               if (signal?.aborted) return { type: "failed", error: "登录已取消" }

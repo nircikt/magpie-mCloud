@@ -1,5 +1,33 @@
 # CHANGELOG
 
+## 0.4.2 — 2026-12-11
+
+第十二轮自检：三路独立只读审计（流式与请求入口、缓存与额度、登录窗口复用）复核 0.4.1，再逐条实测。新增 17 条回归测试（audit12），全套 331 条通过。
+
+- **拒绝-only 回合白烧重试**。声明了工具但模型只输出未声明工具（`calls=0`、`rejected>0`、正文空）时，旧逻辑既触发提醒重试又触发两次空正文重试，共 4 次上游调用才返回 400。现在提醒与空正文重试都加 `rejected.length===0` 守卫，确定性拒绝一次返回。
+- **超限折半与提醒/空重试共用计数**。超限折半重试旧用共享 `attempt<maxRetry`，提醒与空重试会吃掉折半额度。现在折半用独立 `overLimitRetryCount`，互不挤占。
+- **只有思考正文被判空正文 502**。非流式、流式早退、流式末段三处空正文判定只看 `text`，思考模型只回 `reasoningContent` 时被误判 502。现在三处都加 `!reasoning.trim()` 守卫，正常返回 `content:""` 加 `reasoning_content`。
+- **流式帧 model 为空或报请求模型**。`chunkFrame` 与 usage 帧固定用请求 `modelId`，省略 model 时全帧 `model:""`，上游换模型时也不报真实模型。现在新增 `onModel` 回调，`streamModel` 随上游真实模型回填，finish/usage 帧与非流式都报实际应答模型。
+- **请求体读取裸抛**。`await reqInput.text()` 失败时裸抛异常。现在 try/catch 归 400 `invalid_request` 带 kept 头。
+- **流式空正文错误帧形状不一**。末段空正文旧发裸 `{error:{message,code}}`，缺 status/type。现在统一走 `jsonError(502,…).json()`。
+- **附件类型先声明后上传**。`attachmentTypeList` 在上传成功前就登记类型，超限或失败的图片仍留下类型位（探针：8 文档加 1 超限图片，`attachmentTypeList` 含图片位但 fileList 全文本）。现在类型只在上传成功落 fileList 后登记。不可读图片占位名从「未命名」改「一张图片」。
+- **配置缓存过期预算塌缩**。上传/排队窗口超过 5 分钟 TTL 后，`cachedModelInputLimit` 读过期缓存返回 0，预算从 160000 塌到 14000。现在读最近已知值（stale-while-revalidate），预算不再静默塌缩；每次请求入口仍会刷新缓存。
+- **ensureUserId 冷启动无单飞**。并发首请求各发一次 getUser。现在按 token 键加在飞任务共享，并发冷启动只发一次（探针：5 并发 getUser 调用数为 1）。
+- **取消的排队请求仍执行**。`runAccountExclusive` 不看信号，排队请求被取消后轮到它仍跑上游。现在加可选 signal，轮到已取消的任务直接抛 AbortError 跳过执行。不在 abort 时删队列尾（会破坏排他性），由正常 settled 清理摘除。
+- **代理对截断**。摘要与超长消息截断按码元 slice，落在高/低代理对中间产生孤代理。现在 prompt 导出 `surrogateSafeHeadEnd`/`surrogateSafeTailStart`，chat、summary、prompt 三处截断都退一位避开代理对。
+- **兜底 flash 误挂思考档位**。`FALLBACK_MODELS` 的 flash 默认 `supportsThinking:true`，与真实清单 `enableSetThinking:false` 矛盾（既有测试钉死真实 flash 无档位）。现在兜底 flash 标 `supportsThinking:false`，能力位与真实清单一致。
+- **formatTokens 负数无上限、非数值宽松**。负大数不钳位，数组/布尔被 Number 转成数字。现在按绝对值对称钳位，非 number/string 返回 `--`。
+- **粘贴令牌被说明行挡住**。`basicPayloadCandidates` 旧逻辑首行无有效令牌即返回，说明行在前时挡住后面的真令牌。现在扫描所有行；短首段折叠令牌仍拼接保留（既有测试钉死）。
+- **page-probe 长令牌与空令牌**。base64 上限 300 提到 4000；`credentialFromBasicText` 拒绝令牌段为空的候选。
+- **notImplemented 缺 kept 头**。501 分支补 `X-Magpie-Sign-In: kept`。
+- **登录窗口 stop→start 复用竞态**。stopWindow 异步关窗，紧接着 startLoginWindow 三次探测仍可能复用正在死亡的窗口。现在按 profile 加关闭门，start 先等窗口确认死亡（或 8 秒上限）再探测复用。
+- **接管失败的输家关掉共享窗口**。单 profile 复用下，adopt 失败的输家 `loginWindow.stop()` 会杀掉赢家正在用的共享浏览器。现在 cdp-login 暴露 `reusedBrowser`，输家只关自己独占（非复用）的窗口。
+- **qr/sms 窗口已关闭仍空转**。面板就绪与发送确认循环加 `loginWindow.exited` 早退。
+- **summary 可用长度下限**。`usableLength` 下限 500 改 0，极小预算不再溢出（真实 runTurn 最小预算 1334，无实际触发）。
+- **account 死字段**。移除无消费者的 `current: defaultMode===1`。
+
+设计说明（证据不足或与既有测试冲突，不改代码）：配置读取失败放行门（catch→[]→true，上游行为未验证）；非布尔能力位 `!==false`（缺省=true 现行默认，未验证）；web 前缀（parseBasic 认、normalizeCredential 拒，web 未验证）；verified 短信被接管销毁（测试钉死）；verifying 杂散输入（宿主行为未验证）；provider.models 把鉴权失败吞进兜底表；frameQueue 无背压；abort 时删队列尾（破坏排他性，已否决）。真实浏览器、短信、扫码路径仍未实测，记为未验证。
+
 ## 0.4.1 — 2026-12-11
 
 第十一轮自检：三路独立只读审计复核 0.4.0（对话、线路、登录），再逐条实测。与既有回归测试冲突的审计建议记为设计说明，不改代码。新增 24 条回归测试，全套 314 条通过。

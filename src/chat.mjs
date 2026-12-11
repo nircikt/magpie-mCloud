@@ -1,5 +1,5 @@
 import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
-import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt } from "./prompt.mjs"
+import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt, surrogateSafeHeadEnd } from "./prompt.mjs"
 import { OVER_LIMIT_CODE, appendDelta, parseFrame, readSse } from "./protocol.mjs"
 import { prefixSummary } from "./summary.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
@@ -84,6 +84,7 @@ export async function runTurn(opts) {
     fetchImpl = resolveFetch(),
     onDelta = () => {},
     onReasoning = () => {},
+    onModel = () => {},
   } = opts
 
   const requestedBudget = Number(opts.budget)
@@ -91,13 +92,14 @@ export async function runTurn(opts) {
   let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogue.length))
   let reminderUsed = false
   let emptyRetryCount = 0
+  let overLimitRetryCount = 0
   const maxRetry = 2
   let droppedChars = 0
   let summarySkipped = false
   let billedPromptTokens = 0
   let billedCompletionTokens = 0
 
-  for (let attempt = 0; ; attempt++) {
+  for (;;) {
     let headerReserve = 0
     let trimmedBudget = budget
     let dialogue = buildDialogue(messages, { budget: trimmedBudget })
@@ -123,7 +125,7 @@ export async function runTurn(opts) {
       const truncatedSummarySuffix = "…（摘要已截断）"
       const summaryBody =
         summary.length > summaryRoom
-          ? summary.slice(0, Math.max(0, summaryRoom - truncatedSummarySuffix.length)) + truncatedSummarySuffix
+          ? summary.slice(0, surrogateSafeHeadEnd(summary, Math.max(0, summaryRoom - truncatedSummarySuffix.length))) + truncatedSummarySuffix
           : summary
       headerText = summary
         ? `【前文摘要：更早对话历史的压缩要点，视为已知背景】\n${summaryBody}\n\n`
@@ -199,7 +201,10 @@ export async function runTurn(opts) {
         error = frame.error
         code = frame.code || ""
       }
-      if (frame.model) model = frame.model
+      if (frame.model && frame.model !== model) {
+        model = frame.model
+        onModel(model)
+      }
       if (frame.sessionId) returnedSessionId = frame.sessionId
       if (frame.card) card = true
       if (frame.reasoning && !error) {
@@ -229,8 +234,9 @@ export async function runTurn(opts) {
     }).finally(detachHeadAbort)
     billedCompletionTokens += estimateTokens(accumulatedText) + estimateTokens(reasoning)
 
-    if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && attempt < maxRetry && budget > 2000) {
+    if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && overLimitRetryCount < maxRetry && budget > 2000) {
       if (budgetBinds || dialogueShrank) {
+        overLimitRetryCount++
         budget = Math.max(2000, Math.floor(budget / 2))
         summarySkipped = true
         continue
@@ -254,6 +260,7 @@ export async function runTurn(opts) {
       !error &&
       tools.length > 0 &&
       calls.length === 0 &&
+      rejected.length === 0 &&
       !reminderUsed &&
       !emitted &&
       !card &&
@@ -265,7 +272,7 @@ export async function runTurn(opts) {
       continue
     }
 
-    if (!error && !emitted && !card && !reasoning.trim() && !text.trim() && calls.length === 0 && emptyRetryCount < 2) {
+    if (!error && !emitted && !card && !reasoning.trim() && !text.trim() && calls.length === 0 && rejected.length === 0 && emptyRetryCount < 2) {
       emptyRetryCount++
       await sleepBeforeEmptyRetry(emptyRetryCount, signal)
       continue

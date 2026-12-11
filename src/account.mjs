@@ -12,6 +12,7 @@ const sharedState = (globalThis.__magpieMcloudAccountState ??= {
   readerWaiters: new Map(),
   configInflight: new Map(),
   configFailures: new Map(),
+  userIdInflight: new Map(),
 })
 const userIdCache = sharedState.userIdCache
 const configCache = sharedState.configCache
@@ -41,9 +42,19 @@ export async function ensureUserId({ authorization, fetchImpl = resolveFetch(), 
   const cacheKey = cacheKeyOf(authorization)
   const cachedUserId = recallCacheRecord(userIdCache, cacheKey)
   if (cachedUserId !== undefined) return cachedUserId
-  const userId = await fetchUserId({ authorization, fetchImpl, signal })
-  storeCacheRecord(userIdCache, cacheKey, userId)
-  return userId
+  const pendingUserId = sharedState.userIdInflight.get(cacheKey)
+  if (pendingUserId) return withCallerSignal(pendingUserId, signal)
+  const userIdTask = (async () => {
+    const userId = await fetchUserId({ authorization, fetchImpl })
+    storeCacheRecord(userIdCache, cacheKey, userId)
+    return userId
+  })()
+  sharedState.userIdInflight.set(cacheKey, userIdTask)
+  const forgetUserIdInflight = () => {
+    if (sharedState.userIdInflight.get(cacheKey) === userIdTask) sharedState.userIdInflight.delete(cacheKey)
+  }
+  userIdTask.then(forgetUserIdInflight, forgetUserIdInflight)
+  return withCallerSignal(userIdTask, signal)
 }
 
 export async function ensureModel({ authorization, modelType, fetchImpl = resolveFetch(), signal } = {}) {
@@ -112,7 +123,6 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
         thinking: modelItem.enableSetThinking !== false,
         search: modelItem.enableNetworkSearch !== false,
         inputLimit: Number(modelItem.maxInputLength) || 0,
-        current: modelItem.defaultMode === 1,
       }))
       .filter((modelItem) => modelItem.code)
 
@@ -146,7 +156,8 @@ export async function resolveModelType({ authorization, modelId, fetchImpl = res
 
 export function cachedModelInputLimit({ authorization, modelType }) {
   if (!modelType) return 0
-  const cachedModels = recallCacheRecord(configCache, cacheKeyOf(authorization))
+  const cacheRecord = configCache.get(cacheKeyOf(authorization))
+  const cachedModels = cacheRecord?.value
   if (!Array.isArray(cachedModels)) return 0
   const matchingModel = cachedModels.find((modelItem) => modelItem.code === modelType)
   return matchingModel && matchingModel.inputLimit > 0 ? matchingModel.inputLimit : 0
@@ -194,11 +205,14 @@ function waitForReadersDrained(authorization) {
   })
 }
 
-export function runAccountExclusive(authorization, task) {
+export function runAccountExclusive(authorization, task, signal) {
   const queueKey = cacheKeyOf(authorization)
   const previousTask = accountQueues.get(queueKey) || Promise.resolve()
+  const cancelledError = () => Object.assign(new Error("请求已取消"), { name: "AbortError" })
   const guardedTask = async () => {
+    if (signal?.aborted) throw cancelledError()
     await waitForReadersDrained(authorization)
+    if (signal?.aborted) throw cancelledError()
     return task()
   }
   const nextTask = previousTask.then(guardedTask, guardedTask)

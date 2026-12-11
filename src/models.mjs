@@ -14,7 +14,7 @@ const NO_VARIANTS = Object.freeze({})
 
 const FALLBACK_MODELS = [
   { id: "blian_qwen38_max", name: "Qwen3.8-Max" },
-  { id: "huoshan_deepseek_v4_1_flash", name: "DeepSeek-V4.1-Flash" },
+  { id: "huoshan_deepseek_v4_1_flash", name: "DeepSeek-V4.1-Flash", supportsThinking: false },
   { id: "huoshan_glm_5_3", name: "GLM-5.3" },
   { id: "blian_qwen38_flash", name: "Qwen3.8-Flash" },
   { id: "blian_deepseek_v4_pro", name: "DeepSeek-V4-Pro" },
@@ -52,7 +52,8 @@ export function modelEntry({ id, name, apiId, supportsThinking = true }) {
 
 export function fallbackModels() {
   const catalog = {}
-  for (const fallbackModel of FALLBACK_MODELS) catalog[fallbackModel.id] = modelEntry({ id: fallbackModel.id, name: fallbackModel.name })
+  for (const fallbackModel of FALLBACK_MODELS)
+    catalog[fallbackModel.id] = modelEntry({ id: fallbackModel.id, name: fallbackModel.name, supportsThinking: fallbackModel.supportsThinking !== false })
   return catalog
 }
 

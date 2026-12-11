@@ -3,7 +3,7 @@ export const MASKED_PHONE_PATTERN = /1[3-9]\d{1,3}\*{2,}\d{2,4}/
 export const TOKEN_PATTERN = /^[A-Za-z0-9+/=_.:|,;-]{16,400}$/
 export const JWT_PATTERN = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
 export const BASIC_TOKEN_PATTERN = /Basic\s+[A-Za-z0-9+/=]{24,}/
-export const CREDENTIAL_BASE64_PATTERN = /^[A-Za-z0-9+/=]{24,300}$/
+export const CREDENTIAL_BASE64_PATTERN = /^[A-Za-z0-9+/=]{24,4000}$/
 
 const TOKEN_STORAGE_KEY_PATTERN = /token|authorization|auth\b|ticket|session/i
 const TOKEN_FIELD_NAMES = ["token", "authToken", "accessToken", "userDomainToken", "authorization", "Authorization", "ticket", "key"]
@@ -75,7 +75,7 @@ export function basicAuthorizationOf(phoneNumber, tokenText) {
 
 function decodedBase64Text(value) {
   const trimmedValue = String(value || "").trim()
-  if (trimmedValue.length < 12 || trimmedValue.length > 400) return ""
+  if (trimmedValue.length < 12 || trimmedValue.length > 4000) return ""
   if (!/^[A-Za-z0-9+/=]+$/.test(trimmedValue)) return ""
   try {
     return Buffer.from(trimmedValue, "base64").toString("utf8")
@@ -245,6 +245,7 @@ export function credentialFromBasicText(authorizationText) {
   const phoneMatch = PHONE_PATTERN.exec(decodedText)
   const phoneNumber = phoneMatch ? phoneMatch[0] : ""
   const tokenText = parts.length >= 3 ? parts.slice(2).join(":") : ""
+  if (!tokenText.trim()) return null
   return {
     key: authorizationValue,
     authorization: authorizationValue,
@@ -322,7 +323,7 @@ export function directCredentialsFromPageProbe(rawProbe) {
     addCredential(credentialFromBasicText(foundText))
     if (!BASIC_TOKEN_PATTERN.test(foundText)) {
       addCredential(credentialFromBareBase64(foundText))
-      for (const embeddedBase64 of foundText.match(/[A-Za-z0-9+/=]{40,300}/g) || []) {
+      for (const embeddedBase64 of foundText.match(/[A-Za-z0-9+/=]{40,4000}/g) || []) {
         addCredential(credentialFromBareBase64(embeddedBase64))
       }
     }

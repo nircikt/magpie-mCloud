@@ -37,7 +37,9 @@ test("config：provider 注册正确，未登录也有模型", () => {
   assert.ok(modelIds.includes("huoshan_deepseek_v4_1_flash"))
   const modelEntry = providerDeclaration.models["huoshan_deepseek_v4_1_flash"]
   assert.equal(modelEntry.capabilities.toolcall, true, "工具调用是本插件模拟的，但对外确实可用")
-  assert.ok(modelEntry.variants.high)
+  assert.deepEqual(modelEntry.variants, {}, "flash 上游 enableSetThinking:false，兜底表也不挂档位")
+  assert.equal(modelEntry.capabilities.reasoning, false, "能力位与真实清单一致")
+  assert.ok(providerDeclaration.models["blian_qwen38_max"].variants.high, "支持思考的兜底模型仍挂档位")
   assert.deepEqual(modelEntry.limit, { context: 0, output: 0 }, "上游长度是动态额度，不填假数字")
 })
 

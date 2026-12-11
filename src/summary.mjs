@@ -1,7 +1,7 @@
 import crypto from "node:crypto"
 
 import { postChat, resolveFetch } from "./api.mjs"
-import { MAX_BUDGET } from "./prompt.mjs"
+import { MAX_BUDGET, surrogateSafeHeadEnd, surrogateSafeTailStart } from "./prompt.mjs"
 import { parseFrame, readSse } from "./protocol.mjs"
 
 const SUMMARY_CACHE_LIMIT = 60
@@ -116,14 +116,14 @@ export async function prefixSummary({ authorization, userId, prefixText, budget,
     "把下面这段对话历史压缩成不超过 1200 字的要点摘要。必须保留：所有数字、编号、日期、金额、人名、地名、文件名、用户偏好与已做出的决定。只输出摘要正文，不要开场白。\n\n"
   const requestedLength = Number(budget)
   const dialogueCeiling = Number.isFinite(requestedLength) && requestedLength > 0 ? Math.min(MAX_BUDGET, requestedLength) : MAX_BUDGET
-  const usableLength = Math.max(500, dialogueCeiling - instruction.length)
+  const usableLength = Math.max(0, dialogueCeiling - instruction.length)
   const cacheKey = cacheKeyOf(authorization, sourceText, usableLength)
   const cached = recallSummary(cacheKey)
   if (cached !== undefined) return cached
   const pendingSummary = inflightSummaries.get(cacheKey)
   if (pendingSummary) return waitForSharedSummary(pendingSummary, signal)
 
-  const coveredText = sourceText.slice(-usableLength)
+  const coveredText = sourceText.slice(surrogateSafeTailStart(sourceText, sourceText.length - usableLength))
   const dialogue = instruction + coveredText
   const summaryTask = (async () => {
     let summaryText = ""
@@ -134,7 +134,8 @@ export async function prefixSummary({ authorization, userId, prefixText, budget,
       storeSummary(cacheKey, "")
       return ""
     }
-    let summary = summaryText.trim().slice(0, SUMMARY_MAX_CHARS)
+    const trimmedSummary = summaryText.trim()
+    let summary = trimmedSummary.slice(0, surrogateSafeHeadEnd(trimmedSummary, SUMMARY_MAX_CHARS))
     if (!summary) {
       storeSummary(cacheKey, "")
       return ""

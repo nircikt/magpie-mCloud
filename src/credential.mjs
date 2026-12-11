@@ -28,8 +28,9 @@ function expiryFromToken(token) {
 
 function basicPayloadCandidates(text) {
   const lineList = String(text || "").split(/\r?\n/)
+  const candidates = []
   for (let lineIndex = 0; lineIndex < lineList.length; lineIndex++) {
-    const basicMatch = /Basic[ \t]*([A-Za-z0-9+/= \t]+)/i.exec(lineList[lineIndex])
+    const basicMatch = /\bBasic[ \t]*([A-Za-z0-9+/=][A-Za-z0-9+/= \t]*)/i.exec(lineList[lineIndex])
     if (!basicMatch) continue
     const headPayload = basicMatch[1].replace(/[ \t]+/g, "")
     let joinedPayload = headPayload
@@ -38,9 +39,10 @@ function basicPayloadCandidates(text) {
       if (!/^[A-Za-z0-9+/=]+$/.test(nextLine)) break
       joinedPayload += nextLine
     }
-    return joinedPayload === headPayload ? [headPayload] : [headPayload, joinedPayload]
+    if (headPayload.length >= 16) candidates.push(headPayload)
+    if (joinedPayload !== headPayload && joinedPayload.length >= 16) candidates.push(joinedPayload)
   }
-  return []
+  return candidates
 }
 
 function decodeBasicPayload(basicPayload) {

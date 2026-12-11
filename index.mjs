@@ -98,7 +98,6 @@ async function collectAttachment({ authorization, messages, signal }) {
           code: CODES.invalidRequest,
         })
       }
-      attachmentTypes.add(ATTACH.image)
       const imageFingerprint = contentFingerprintOf(imageFile.buffer)
       if (!acceptUpload(imageFingerprint, partIndex, "一张图片")) continue
       if (sentFingerprints.has(imageFingerprint)) continue
@@ -110,6 +109,7 @@ async function collectAttachment({ authorization, messages, signal }) {
         signal,
       })
       sentFingerprints.add(imageFingerprint)
+      attachmentTypes.add(ATTACH.image)
       addFileEntry(uploadedImage.fileId, uploadedImage.name)
       continue
     }
@@ -129,7 +129,6 @@ async function collectAttachment({ authorization, messages, signal }) {
           code: CODES.invalidRequest,
         })
       }
-      attachmentTypes.add(ATTACH.document)
       const documentFingerprint = contentFingerprintOf(documentFile.buffer)
       if (!acceptUpload(documentFingerprint, partIndex, `文件 ${documentName}`)) continue
       if (sentFingerprints.has(documentFingerprint)) continue
@@ -141,6 +140,7 @@ async function collectAttachment({ authorization, messages, signal }) {
         signal,
       })
       sentFingerprints.add(documentFingerprint)
+      attachmentTypes.add(ATTACH.document)
       addFileEntry(uploadedDocument.fileId, uploadedDocument.name)
     }
   }
@@ -159,7 +159,10 @@ function replaceUnreadableAttachmentParts(messages, unreadableIndexes) {
   const placeholderIndexes = new Set(unreadableIndexes)
   const rewrittenContent = lastUser.content.map((contentPart, partIndex) => {
     if (!placeholderIndexes.has(partIndex)) return contentPart
-    const partName = contentPart?.filename || contentPart?.file?.filename || contentPart?.name || "未命名"
+    const isImagePart = contentPart?.type === "image_url" || contentPart?.type === "image"
+    const partName = isImagePart
+      ? "一张图片"
+      : contentPart?.filename || contentPart?.file?.filename || contentPart?.name || "未命名"
     return { type: "text", text: `（附件「${partName}」没有送到云端，你看不到它的内容；不要猜它的内容）` }
   })
   const rewrittenMessages = [...messages]
@@ -502,7 +505,13 @@ export const LingxiPlugin = async (_input, options) => {
             if (!/\/chat\/completions$/.test(pathname)) return notImplemented(pathname || url)
 
             let bodyText = init?.body
-            if (bodyText == null && reqInput instanceof Request) bodyText = await reqInput.text()
+            if (bodyText == null && reqInput instanceof Request) {
+              try {
+                bodyText = await reqInput.text()
+              } catch {
+                return jsonError(400, "请求体读取失败：请重发一次完整的 JSON 请求", CODES.invalidRequest, undefined, KEPT_HEADER)
+              }
+            }
             if (bodyText instanceof Uint8Array) bodyText = new TextDecoder().decode(bodyText)
             if (typeof bodyText !== "string" || !bodyText.trim()) {
               return jsonError(400, "请求体为空或不是 JSON 字符串", CODES.invalidRequest, undefined, KEPT_HEADER)
@@ -624,7 +633,7 @@ export const LingxiPlugin = async (_input, options) => {
                 modelSwitchNeeded({ authorization: credential.authorization, modelType: resolvedModelType }) ||
                 accountQueueBusy(credential.authorization)
               ) {
-                return runAccountExclusive(credential.authorization, () => executeTurn(hooks))
+                return runAccountExclusive(credential.authorization, () => executeTurn(hooks), abortController.signal)
               }
               beginSameModelTurn(credential.authorization)
               return executeTurn(hooks).finally(() => endSameModelTurn(credential.authorization))
@@ -652,14 +661,14 @@ export const LingxiPlugin = async (_input, options) => {
                     KEPT_HEADER,
                   )
                 }
-                if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length) {
+                if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length && !String(turnResult.reasoning || "").trim()) {
                   return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
                 }
                 return Response.json({
                   id: `chatcmpl-${crypto.randomUUID()}`,
                   object: "chat.completion",
                   created: Math.floor(Date.now() / 1000),
-                  model: modelId || turnResult.model,
+                  model: turnResult.model || modelId || resolvedModelType,
                   choices: [
                     {
                       index: 0,
@@ -691,6 +700,7 @@ export const LingxiPlugin = async (_input, options) => {
 
             const messageId = `chatcmpl-${crypto.randomUUID()}`
             const created = Math.floor(Date.now() / 1000)
+            let streamModel = modelId || resolvedModelType
             const textEncoder = new TextEncoder()
             const frameQueue = []
             let turnDone = false
@@ -714,7 +724,7 @@ export const LingxiPlugin = async (_input, options) => {
               id: messageId,
               object: "chat.completion.chunk",
               created,
-              model: modelId,
+              model: streamModel,
               choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }],
             })
             const turnPromise = callTurn({
@@ -725,6 +735,9 @@ export const LingxiPlugin = async (_input, options) => {
               onReasoning: (reasoningDelta) => {
                 pushFrame(chunkFrame({ reasoning_content: reasoningDelta }))
                 resolvePreflight()
+              },
+              onModel: (realModel) => {
+                if (realModel) streamModel = realModel
               },
             })
             turnPromise.then(
@@ -764,7 +777,7 @@ export const LingxiPlugin = async (_input, options) => {
                         undefined,
                         KEPT_HEADER,
                       )
-                    : !String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length
+                    : !String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length && !String(earlyResult.reasoning || "").trim()
                       ? jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
                       : null
               if (earlyResponse) {
@@ -784,6 +797,7 @@ export const LingxiPlugin = async (_input, options) => {
                   }
                 }
                 const send = (frameObject) => writeText(`data: ${JSON.stringify(frameObject)}\n\n`)
+                if (turnOutcome?.result?.model) streamModel = turnOutcome.result.model
                 send(chunkFrame({ role: "assistant", content: "" }))
                 for (;;) {
                   while (frameQueue.length) send(frameQueue.shift())
@@ -800,6 +814,7 @@ export const LingxiPlugin = async (_input, options) => {
                   send(errorPayload)
                 } else {
                   const turnResult = turnOutcome.result || {}
+                  if (turnResult.model) streamModel = turnResult.model
                   if (turnResult.error) {
                     const errorPayload = await turnErrorResponse(turnResult).json().catch(() => ({
                       error: { message: turnResult.error },
@@ -827,8 +842,11 @@ export const LingxiPlugin = async (_input, options) => {
                       .json()
                       .catch(() => ({ error: { message: "上游返回了推荐卡片", code: CODES.invalidRequest } }))
                     send(cardPayload)
-                  } else if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length) {
-                    send({ error: { message: "上游返回空正文：这轮没有生成内容", code: CODES.emptyContent } })
+                  } else if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length && !String(turnResult.reasoning || "").trim()) {
+                    const emptyPayload = await jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
+                      .json()
+                      .catch(() => ({ error: { message: "上游返回空正文：这轮没有生成内容", code: CODES.emptyContent } }))
+                    send(emptyPayload)
                   } else {
                     turnResult.toolCalls.forEach((toolCall, toolIndex) =>
                       send(
@@ -873,7 +891,7 @@ export const LingxiPlugin = async (_input, options) => {
                       id: messageId,
                       object: "chat.completion.chunk",
                       created,
-                      model: modelId,
+                      model: streamModel,
                       choices: [],
                       usage: usageOf(turnResult),
                     })

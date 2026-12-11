@@ -451,6 +451,23 @@ async function liveEndpointWithRetries(profile, fetchImpl) {
   return null
 }
 
+const closingWindowGates = new Map()
+
+function markWindowClosing(profile) {
+  closingWindowGates.set(profile, { deadline: Date.now() + 8000 })
+}
+
+async function waitForWindowClosed(profile, fetchImpl) {
+  const closingGate = closingWindowGates.get(profile)
+  if (!closingGate) return
+  while (Date.now() < closingGate.deadline) {
+    const stillLive = await liveEndpointOf(profile, fetchImpl)
+    if (!stillLive) break
+    await sleep(200)
+  }
+  closingWindowGates.delete(profile)
+}
+
 export function clickSelectorScript(selectorText) {
   return `(() => {
   const matchedNodes = [...document.querySelectorAll(${JSON.stringify(selectorText)})].filter((node) => !!node.offsetParent)
@@ -492,6 +509,7 @@ export async function startLoginWindow({
   const resolvedProxyServer = proxyServer === undefined ? loginProxyServer(env) : proxyServer
   const profile = profilePath || loginProfilePath({ env })
   const keepProfile = String(env.MCLOUD_LOGIN_PROFILE || "").trim() !== "fresh"
+  await waitForWindowClosed(profile, fetchImpl)
   const existingEndpoint = await liveEndpointWithRetries(profile, fetchImpl)
   if (!existingEndpoint) {
     try {
@@ -549,6 +567,7 @@ export async function startLoginWindow({
   }
 
   const stopWindow = () => {
+    markWindowClosing(profile)
     if (browserLevelClient) {
       const closingClient = browserLevelClient
       Promise.resolve(closingClient.call("Browser.close", {}))
@@ -716,6 +735,7 @@ export async function startLoginWindow({
     profile,
     proxyServer: resolvedProxyServer,
     persistentProfile: keepProfile,
+    reusedBrowser: Boolean(existingEndpoint),
     stop: stopWindow,
 
     get exited() {

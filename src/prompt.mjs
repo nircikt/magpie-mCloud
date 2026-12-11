@@ -112,6 +112,18 @@ export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
   return keptEntries.map((renderedEntry) => renderedEntry.messageText).join(MESSAGE_SEPARATOR)
 }
 
+export function surrogateSafeHeadEnd(text, end) {
+  const cut = Math.max(0, Math.min(end, text.length))
+  const lastCode = text.charCodeAt(cut - 1)
+  return lastCode >= 0xd800 && lastCode <= 0xdbff ? cut - 1 : cut
+}
+
+export function surrogateSafeTailStart(text, start) {
+  const bounded = Math.max(0, Math.min(start, text.length))
+  const firstCode = text.charCodeAt(bounded)
+  return firstCode >= 0xdc00 && firstCode <= 0xdfff ? bounded + 1 : bounded
+}
+
 function truncateOversizedMessage(messageText, budget) {
   if (messageText.length <= budget) return messageText
   const noticeFor = (droppedCount) =>
@@ -120,9 +132,11 @@ function truncateOversizedMessage(messageText, budget) {
   const allowed = Math.max(0, budget - reserve)
   const headLength = Math.ceil(allowed * 0.6)
   const tailLength = allowed - headLength
-  const droppedCount = messageText.length - headLength - tailLength
-  const tailText = tailLength > 0 ? messageText.slice(messageText.length - tailLength) : ""
-  return messageText.slice(0, headLength) + noticeFor(droppedCount) + tailText
+  const headEnd = surrogateSafeHeadEnd(messageText, headLength)
+  const tailStart = tailLength > 0 ? surrogateSafeTailStart(messageText, messageText.length - tailLength) : messageText.length
+  const droppedCount = Math.max(0, tailStart - headEnd)
+  const tailText = tailStart < messageText.length ? messageText.slice(tailStart) : ""
+  return messageText.slice(0, headEnd) + noticeFor(droppedCount) + tailText
 }
 
 export function buildSystemPrompt({ system = "", tools = [] } = {}) {
