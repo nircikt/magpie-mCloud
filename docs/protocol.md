@@ -85,7 +85,9 @@ MClaw 帧用 `params.agentType:"mclaw"` 区分。该帧还带 `params.agentId`�
 
 收尾标志是 `finishReason:"stop"`，或者 `isTypeWriteEnd`。真实模型名只在 `flowResult.modelType` 里。
 
-插件等到第一个真实 delta 或回合结束才回 200。之前的鉴权、额度、空正文错误回真实 HTTP 状态码。之后的错误仍按 SSE 错误帧发出。响应头超时 30 秒，正文空闲 60 秒；心跳不续期。
+插件等到第一个真实 delta 或回合结束才回 200。之前的鉴权、额度、空正文错误回真实 HTTP 状态码。之后的错误仍按 SSE 错误帧发出。响应头超时默认 30 秒，正文空闲 60 秒；心跳不续期。深度思考回合首字节实测 17–35 秒，所以思考回合的首包超时单独放宽到 120 秒（`MCLOUD_THINK_HEAD_TIMEOUT_MS` 可改），非思考回合仍用 30 秒。
+
+OpenAI 兼容面由插件合成，不是上游字段：`GET /v1/models/{id}` 命中账号清单回单模型对象，未命中回 404 带 kept；上游提前断开（有正文但无收尾标志，码 `upstream_truncated`）时 `finish_reason` 回 `length`，让客户端知道这轮没说完，正常收尾仍回 `stop`，工具轮回 `tool_calls`。上游是否原生上报 `length` 未实测，这里的 `length` 是插件对截断的映射。流式 usage 帧始终发出（`include_usage` 的超集），额度读不到时回一条 `aside` 窗口说明，不报假数字。
 
 ## 四、错误形状
 
@@ -255,7 +257,8 @@ App 内嵌的 AI 前端 `ai-helper` 用 localStorage 的 `login_tokenInfo`。该
 | `MCLOUD_SOURCE_CHANNEL` | `101` | 渠道号。App 13.4.1 在云盘里上报 `10104` |
 | `MCLOUD_H5_VERSION` | `2.4.2` | `versionInfo.h5Version`。App 13.4.1 内嵌 `3.5.0` |
 | `MCLOUD_PERSONAL_BASE` | `https://personal-kd-njs.yun.139.com` | 个人云盘，用于附件上传 |
-| `MCLOUD_HEAD_TIMEOUT_MS` | `30000` | 上游响应头超时。超时回 504 |
+| `MCLOUD_HEAD_TIMEOUT_MS` | `30000` | 非思考回合的上游响应头超时。超时回 504 |
+| `MCLOUD_THINK_HEAD_TIMEOUT_MS` | `120000` | 思考回合的首包超时，下限取 `max(MCLOUD_HEAD_TIMEOUT_MS, 120000)`。超时回 504 |
 | `MCLOUD_BODY_IDLE_MS` | `60000` | 正文空闲超时。只有真实 `data:` 帧续期，心跳不续期 |
 | `MCLOUD_UPLOAD_TIMEOUT_MS` | `60000` | 附件外链下载与分片 PUT 的超时。超时回 504 |
 | `MCLOUD_THINKING` | `0` | 深度思考默认关。设 `1` 打开 |

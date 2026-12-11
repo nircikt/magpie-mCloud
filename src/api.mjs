@@ -10,6 +10,11 @@ export function headTimeoutMs() {
   return positiveMs(process.env.MCLOUD_HEAD_TIMEOUT_MS, 30_000)
 }
 
+export function chatHeadTimeoutMs({ thinking = false } = {}) {
+  if (!thinking) return headTimeoutMs()
+  return positiveMs(process.env.MCLOUD_THINK_HEAD_TIMEOUT_MS, Math.max(headTimeoutMs(), 120_000))
+}
+
 export function resolveFetch() {
   return globalThis.__magpieMcloudFetch || globalThis.fetch
 }
@@ -217,14 +222,15 @@ export async function postChat({
     if (signal.aborted) headController.abort()
     else signal.addEventListener("abort", onCallerAbort, { once: true })
   }
+  const headBudgetMs = chatHeadTimeoutMs({ thinking })
   let headTimer
   let headTimedOut = false
   const headTimeout = new Promise((_, reject) => {
     headTimer = setTimeout(() => {
       headTimedOut = true
       headController.abort()
-      reject(new UpstreamError("上游响应头超时：云盘迟迟不接这次对话", { status: 504, code: "upstream_timeout" }))
-    }, headTimeoutMs())
+      reject(new UpstreamError(`上游响应头超时（${headBudgetMs} 毫秒）：云盘迟迟不接这次对话`, { status: 504, code: "upstream_timeout" }))
+    }, headBudgetMs)
   })
   const chatFetchTask = fetchImpl(`${AI_BASE}/api/outer/assistant/chat/v2/add`, {
     method: "POST",

@@ -1,3 +1,11 @@
+## 0.4.5 — 2026-12-11
+
+第十五轮功能完善：把第十四轮盘点的可完善项落地，按 dsh-plugin-dev 契约与 battle-tested 清单复核。新增 7 条回归测试（audit15），全套 354 条通过，tools/check 全绿。在 worktree 改、测绿后 ff-only 合回 master。
+
+- **GET /v1/models/{id} 单模型 retrieve**。旧版只实现 `/v1/models` 列表，标准客户端按 id 取单模型落 501。现在命中账号清单回 `{id,object:"model",owned_by}`，未命中回 404 `model_not_found` 带 `X-Magpie-Sign-In: kept`，上游异常仍走 errorResponse。
+- **截断回合 finish_reason=length**。上游提前断开（有正文无收尾，码 upstream_truncated）旧版仍回 `stop`，客户端以为说完。现在非流式与流式收尾帧都回 `length`，正常收尾仍 `stop`、工具轮 `tool_calls`。这是插件对截断的映射，上游原生 length 未实测，已在 docs/protocol.md 标明。
+- **思考回合首包超时分档**。思考首字节实测 17–35 秒，旧版统一 30 秒会误杀慢思考。现在新增 `chatHeadTimeoutMs({thinking})`：思考默认 120 秒（`MCLOUD_THINK_HEAD_TIMEOUT_MS` 可改，下限 max(head,120s)），非思考仍 30 秒；postChat 按档位计时，超时文案带上实际毫秒。
+- **额度读不到回 aside 兜底窗口**。旧版 granted<=0 或读失败时 windows 为空，卡片无话可说。现在回一条 `aside:true` 窗口（display 文案、无 used/limit，路由忽略），不报假数字；缓存守卫改回只在真有 tokenWindow 时记成功，避免空读被当成功缓存毒化同令牌下一次读取（audit5 回归捕获）。
 ## 0.4.4 — 2026-12-11
 
 第十四轮自检：按 dsh-plugin-dev 契约与 battle-tested 清单全面复核 0.4.3，逐条核实证据后修复确认缺口。新增 5 条回归测试（audit14），全套 347 条通过，tools/check 全绿。

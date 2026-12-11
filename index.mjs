@@ -500,6 +500,21 @@ export const LingxiPlugin = async (_input, options) => {
               }
             }
 
+            const modelRetrieveMatch = pathname.match(/\/models\/([^/]+)$/)
+            if (modelRetrieveMatch) {
+              const requestedModelId = decodeURIComponent(modelRetrieveMatch[1])
+              try {
+                const models = await accountModels({ authorization: credential.authorization, signal: init?.signal })
+                const matchingModel = models.find((accountModel) => accountModel.code === requestedModelId)
+                if (!matchingModel) {
+                  return jsonError(404, `账号清单里没有模型 ${requestedModelId}：换一个模型再试`, CODES.modelNotFound, "model_not_found", KEPT_HEADER)
+                }
+                return Response.json({ id: matchingModel.code, object: "model", owned_by: PROVIDER_NAME })
+              } catch (errorObject) {
+                return errorResponse(errorObject)
+              }
+            }
+
             if (!/\/chat\/completions$/.test(pathname)) return notImplemented(pathname || url)
 
             let bodyText = init?.body
@@ -681,7 +696,7 @@ export const LingxiPlugin = async (_input, options) => {
                             }
                           : {}),
                       },
-                      finish_reason: turnResult.toolCalls.length ? "tool_calls" : "stop",
+                      finish_reason: turnResult.toolCalls.length ? "tool_calls" : turnResult.code === "upstream_truncated" ? "length" : "stop",
                     },
                   ],
                   usage: usageOf(turnResult),
@@ -881,7 +896,7 @@ export const LingxiPlugin = async (_input, options) => {
                       }
                     }
                     if (tailText) send(chunkFrame({ content: tailText }))
-                    send(chunkFrame({}, turnResult.toolCalls.length ? "tool_calls" : "stop"))
+                    send(chunkFrame({}, turnResult.toolCalls.length ? "tool_calls" : turnResult.code === "upstream_truncated" ? "length" : "stop"))
                     send({
                       id: messageId,
                       object: "chat.completion.chunk",
@@ -974,9 +989,9 @@ export const LingxiPlugin = async (_input, options) => {
           until,
           renew: "off",
           signIn: expired || benefitAuthDead ? "expired" : "kept",
-          windows: tokenWindow ? [tokenWindow] : [],
+          windows: tokenWindow ? [tokenWindow] : [{ name: "Token", aside: true, display: "未读到 Token 额度：以云盘 App 为准" }],
         }
-        if (usageReport.signIn === "kept" && usageReport.windows.length) rememberUsage(usageCacheKey, usageReport, false)
+        if (usageReport.signIn === "kept" && tokenWindow) rememberUsage(usageCacheKey, usageReport, false)
         return usageReport
       },
     },
