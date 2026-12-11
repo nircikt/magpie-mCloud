@@ -114,6 +114,13 @@ export async function runTurn(opts) {
       headerReserve = Math.min(HIGHEST_SUMMARY_HEADER, Math.floor(budget / 3))
       trimmedBudget = budget - headerReserve
       dialogue = buildDialogue(messages, { budget: trimmedBudget })
+      if (!taskIsLast && currentTaskText) {
+        const tailLabel = MESSAGE_SEPARATOR + "【当前任务，继续执行】\n"
+        const tailRoom = Math.min(4000 + tailLabel.length, Math.floor(budget * 0.4))
+        const taskTail = tailLabel + truncateOversizedMessage(currentTaskText, Math.max(0, tailRoom - tailLabel.length))
+        const suffixRoom = Math.max(0, trimmedBudget - taskTail.length)
+        dialogue = buildDialogue(messages, { budget: suffixRoom }) + taskTail
+      }
       droppedChars = Math.max(0, fullDialogue.length - dialogue.length)
       const prefixIsCleanCut = fullDialogue.endsWith(dialogue)
       const prefixText = prefixIsCleanCut ? fullDialogue.slice(0, droppedChars) : ""
@@ -141,12 +148,6 @@ export async function runTurn(opts) {
           ? `【前文省略提示：更早的约 ${droppedChars} 字符历史超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明前文缺失，不要编造其中内容。】\n\n`
           : `【长度省略提示：约 ${droppedChars} 字符内容（可能含工具结果）超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明缺失，不要编造其中内容。】\n\n`
       dialogue = headerText + dialogue
-    }
-    if (droppedChars > 0 && !taskIsLast && currentTaskText) {
-      const taskTail = MESSAGE_SEPARATOR + "【当前任务，继续执行】\n" + truncateOversizedMessage(currentTaskText, 4000)
-      const suffixRoom = Math.max(0, budget - headerText.length - taskTail.length)
-      const suffix = buildDialogue(messages, { budget: suffixRoom })
-      dialogue = headerText + suffix + taskTail
     }
     const trimmedLength = dialogue.length - headerText.length
     const dialogueShrank = trimmedLength < fullDialogue.length

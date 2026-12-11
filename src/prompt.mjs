@@ -109,7 +109,9 @@ export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
     if (keptEntries.length === 1) return truncateOversizedMessage(keptEntries[0].messageText, budget)
     const taskBudget = Math.min(currentTask.messageText.length, Math.floor(budget * 0.7))
     const taskText = truncateOversizedMessage(currentTask.messageText, taskBudget)
-    const newestText = truncateOversizedMessage(newestEntry.messageText, budget - taskText.length - MESSAGE_SEPARATOR.length)
+    const newestBudget = budget - taskText.length - MESSAGE_SEPARATOR.length
+    if (newestBudget <= 0) return truncateOversizedMessage(currentTask.messageText, budget)
+    const newestText = truncateOversizedMessage(newestEntry.messageText, newestBudget)
     return taskText + MESSAGE_SEPARATOR + newestText
   }
   return keptEntries.map((renderedEntry) => renderedEntry.messageText).join(MESSAGE_SEPARATOR)
@@ -128,11 +130,13 @@ export function surrogateSafeTailStart(text, start) {
 }
 
 export function truncateOversizedMessage(messageText, budget) {
+  if (budget <= 0) return ""
   if (messageText.length <= budget) return messageText
   const noticeFor = (droppedCount) =>
     `\n…【本条消息过长，中间约 ${droppedCount} 字符被省略，被问到时如实说明缺失】…\n`
   const reserve = noticeFor(messageText.length).length
-  const allowed = Math.max(0, budget - reserve)
+  if (budget <= reserve) return messageText.slice(0, surrogateSafeHeadEnd(messageText, budget))
+  const allowed = budget - reserve
   const headLength = Math.ceil(allowed * 0.6)
   const tailLength = allowed - headLength
   const headEnd = surrogateSafeHeadEnd(messageText, headLength)
