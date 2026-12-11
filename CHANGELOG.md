@@ -1,5 +1,28 @@
 # CHANGELOG
 
+## 0.3.5 — 2026-12-11
+
+第五轮全量自检（两路独立只读审计 + 逐行复核）的修正。223 条测试通过，`node tools/check.mjs` 全过。在 0.3.4（`bd29ed7`，Chrome 158 启动进程交接）之上 rebase，保留其全部登录窗口修正。新增 17 条回归测试，关键项有修复前后探针对照。
+
+- **外层 abort 监听器不再泄漏**。请求早退路径（ensureUserId 失败、附件失败、非流式 finally、预检早返回、流式 start 结束与 cancel）原来只挂监听不摘。现在每条退出路都 `releaseOuterAbort()`。探针：5 个共享 signal 的请求，修复前 added=5 removed=0 leaked=5，修复后 added=5 removed=5 leaked=0。
+- **网络抖动不再误判凭据过期**。`verifyAuthorization` 区分「确定拒绝」（401/403/406，`definitive:true`）与网络失败（`definitive:false`）。`expiredForReal` 只在确定拒绝时写 10 分钟负缓存；网络失败回 false 且不缓存。usage 在网络失败时 `signIn:kept`，loader 回 503 而非 401 打死账号。探针：本地时间戳过期 + ECONNRESET，修复前 first/second 均 expired、第二次吃负缓存少打上游；修复后均 kept、两次都重试上游（hits 3→6）。真 406 仍判 expired 并负缓存。
+- **PUT 错误体挂起不再永久卡死**。上传分片 PUT 返回非 2xx 时，`text()` 读错误体原来在 `finally` 之后、不受超时定时器覆盖；错误体挂起即永久等待。现在移进 `try` 内、受 `putTimer` 与外层 signal 覆盖。回归：500 + 挂起 body，150ms 超时回 504，可取消。
+- **页面探针模式收紧**。`PHONE_PATTERN` 加数字边界 `(?<!\d)1[3-9]\d{9}(?!\d)`，13 位毫秒时间戳不再被当手机号；`TOKEN_PATTERN` 允许分隔符与尾部时间戳。`maskPhone` 先剥 `+86`/`86` 前缀再匹配，`+86 138 0013 8000` 仍打码为 `138****8000`，纯时间戳回空。
+- **摘要空闲看门狗只认真实数据帧**。`requestSummary` 的 `renewsIdle` 改为 `!frame.skip`，空心跳帧不再续期。回归：只发 `data: {}` 心跳的流在空闲上限内返回空摘要，不再无限挂起。
+- **摘要取消不污染失败缓存**。`prefixSummary` 捕获到 AbortError / signal.aborted 时重抛，不写 30s 负缓存；下一次同前缀重新请求。
+- **同前缀并发摘要单飞**。`inflightSummaries` Map 去重，并发同前缀只打一次上游，后到者复用结果。回归：两并发调用 chatCalls=1。
+- **切模型读写闸**。同模型轮以 `beginSameModelTurn`/`endSameModelTurn` 计数；`runAccountExclusive` 的切模型任务先 `waitForReadersDrained`，等在飞同模型轮结束再切，避免把正在回答的轮次中途切到别的模型。保留同模型并发。回归：在飞同模型轮未结束时切模型任务不跑，结束后才跑。
+- **裁剪不动的超长单条消息不空转**。预算减半重试只在 `buildDialogue` 原始长度 ≤ 当前预算（裁剪真能缩短）时进行；单条 >40k 消息任何预算都原样返回，只做一次必败调用。回归：45k 单条消息 attemptCount=1（原 3）。
+- **工具标记残片保留 11 字符**。`<tool_calls` 前缀长 11，保留窗口从 10 提到 `max(MARKER_OPEN, "<tool_calls>")-1`，分包边界不再把残片漏进正文。
+- **只有 enum 没有 type 的属性也校验枚举**。
+- **429 的 Retry-After 透传**。`UpstreamError` 带 `retryAfter`，`postJson` 与 `errorFromResponse` 从上游头取值，映射响应不再恒回 20。回归：上游 retry-after:45 → 响应头 45。
+- **权益窗口不拿别项冒充**。`readTokenBenefit` 去掉 `|| benefitItems[0]` 兜底，没有 RHR135 直接抛错。
+- **外链附件 4xx 回 400**。下载非 2xx 时 400-499 映射 400（客户端链接问题），其余 502，不再恒 502 触发无谓重试。
+- **附件解码与命名**。图片/文档 URL 为空跳过，解不出 buffer 回 400；图片上传名按 mime 补扩展名（`ai_<hash>.png`）。
+- **CDP 登录健壮性**。`ensurePageClient` 在 `Runtime.enable`/`Network.enable` 失败时关掉已建的 page client；`connect` 超时与 error 先关 WS 再 reject；WS close 清空 `pendingCalls`；taskkill  spawn 挂 error 兜底 SIGKILL；复用窗口失败时只关 page 级连接、保留 browser 级供 stop()。
+- **扫码路**。二维码入口选择器对齐实测 `div.qr-show.computer-view`；面板等待循环在面板未就绪时检查 signal，取消即关窗返回；成功记录带 expires。
+- **功能推荐卡判定**按空白 trimmed 文本，避免纯空白误判。
+
 ## 0.3.4 — 2026-12-11
 
 补「凭据形状可移除性/续期调度」活体验证时发现的登录窗口真 bug。206 条测试通过，`node tools/check.mjs` 全过。

@@ -66,7 +66,7 @@ test("回归 F1：外层 signal 监听器在早退路径全部摘除，零泄漏
   assert.equal(removedCount, 5, "每个请求都要摘掉外层 abort 监听")
 })
 
-test("回归 F2：网络抖动 + 本地时间戳过期 �� usage 仍 kept，不毒化负缓存", async () => {
+test("回归 F2：网络抖动 + 本地时间戳过期 → usage 仍 kept，不毒化负缓存", async () => {
   let upstreamHits = 0
   const hooks = await LingxiPlugin({}, { fetch: async () => { upstreamHits += 1; return networkFailure() } })
   const getAuth = async () => ({ type: "api", key: EXPIRED_TOKEN })
