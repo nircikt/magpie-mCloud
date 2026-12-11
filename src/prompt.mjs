@@ -69,7 +69,7 @@ export function renderMessage(messageRecord) {
   return text ? `【${role}】\n${text}` : ""
 }
 
-const MESSAGE_SEPARATOR = "\n\n"
+export const MESSAGE_SEPARATOR = "\n\n"
 
 function joinedLengthOf(renderedEntries) {
   if (!renderedEntries.length) return 0
@@ -127,7 +127,7 @@ export function surrogateSafeTailStart(text, start) {
   return firstCode >= 0xdc00 && firstCode <= 0xdfff ? bounded + 1 : bounded
 }
 
-function truncateOversizedMessage(messageText, budget) {
+export function truncateOversizedMessage(messageText, budget) {
   if (messageText.length <= budget) return messageText
   const noticeFor = (droppedCount) =>
     `\n…【本条消息过长，中间约 ${droppedCount} 字符被省略，被问到时如实说明缺失】…\n`

@@ -1,5 +1,5 @@
 import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
-import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt, contentToText, surrogateSafeHeadEnd } from "./prompt.mjs"
+import { DEFAULT_BUDGET, MAX_BUDGET, MESSAGE_SEPARATOR, buildDialogue, buildSystemPrompt, contentToText, surrogateSafeHeadEnd, truncateOversizedMessage } from "./prompt.mjs"
 import { OVER_LIMIT_CODE, appendDelta, frameRenewsIdle, parseFrame, readSse } from "./protocol.mjs"
 import { prefixSummary } from "./summary.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
@@ -90,6 +90,8 @@ export async function runTurn(opts) {
   const requestedBudget = Number(opts.budget)
   const lastUserMessage = (Array.isArray(messages) ? messages : []).findLast((messageRecord) => messageRecord?.role === "user")
   const currentTaskText = lastUserMessage ? contentToText(lastUserMessage.content) : ""
+  const lastNonSystemMessage = (Array.isArray(messages) ? messages : []).findLast((messageRecord) => messageRecord?.role && messageRecord.role !== "system" && messageRecord.role !== "developer")
+  const taskIsLast = lastNonSystemMessage?.role === "user"
   const fullDialogue = buildDialogue(messages, { budget: Number.POSITIVE_INFINITY })
   let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogue.length))
   let reminderUsed = false
@@ -139,6 +141,12 @@ export async function runTurn(opts) {
           ? `【前文省略提示：更早的约 ${droppedChars} 字符历史超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明前文缺失，不要编造其中内容。】\n\n`
           : `【长度省略提示：约 ${droppedChars} 字符内容（可能含工具结果）超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明缺失，不要编造其中内容。】\n\n`
       dialogue = headerText + dialogue
+    }
+    if (droppedChars > 0 && !taskIsLast && currentTaskText) {
+      const taskTail = MESSAGE_SEPARATOR + "【当前任务，继续执行】\n" + truncateOversizedMessage(currentTaskText, 4000)
+      const suffixRoom = Math.max(0, budget - headerText.length - taskTail.length)
+      const suffix = buildDialogue(messages, { budget: suffixRoom })
+      dialogue = headerText + suffix + taskTail
     }
     const trimmedLength = dialogue.length - headerText.length
     const dialogueShrank = trimmedLength < fullDialogue.length

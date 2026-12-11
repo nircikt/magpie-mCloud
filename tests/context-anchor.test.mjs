@@ -38,6 +38,8 @@ test("loader retains task after oversized tool output and overlimit retry", asyn
   assert.match(sentDialogue,/output/)
   assert.match(sentPrompt,/当前用户任务/)
   assert.match(sentPrompt,/TASK_ANCHOR repair add/)
+  assert.match(sentDialogue,/当前任务，继续执行/)
+  assert.ok(sentDialogue.lastIndexOf("TASK_ANCHOR repair add") > sentDialogue.indexOf("output"))
 })
 test("prompt task block appears only with currentTask", () => {
   const withTask = buildSystemPrompt({system:"persona", currentTask:"TASK_X do it"})
