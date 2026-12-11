@@ -1,6 +1,7 @@
 import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
 import { DEFAULT_BUDGET, MAX_BUDGET, buildDialogue, buildSystemPrompt } from "./prompt.mjs"
 import { OVER_LIMIT_CODE, appendDelta, parseFrame, readSse } from "./protocol.mjs"
+import { prefixSummary } from "./summary.mjs"
 import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
 
 const EMPTY_RETRY_DELAYS_MS = [600, 1500]
@@ -82,14 +83,24 @@ export async function runTurn(opts) {
   } = opts
 
   const requestedBudget = Number(opts.budget)
-  const fullDialogueLength = buildDialogue(messages, { budget: Number.POSITIVE_INFINITY }).length
-  let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogueLength))
+  const fullDialogue = buildDialogue(messages, { budget: Number.POSITIVE_INFINITY })
+  let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogue.length))
   let reminderUsed = false
   let emptyRetryCount = 0
   const maxRetry = 2
+  let droppedChars = 0
 
   for (let attempt = 0; ; attempt++) {
-    const dialogue = buildDialogue(messages, { budget })
+    let dialogue = buildDialogue(messages, { budget })
+    droppedChars = Math.max(0, fullDialogue.length - dialogue.length)
+    if (droppedChars > 0) {
+      const prefixText = fullDialogue.slice(0, droppedChars)
+      const summary = await prefixSummary({ authorization, userId, prefixText, signal, fetchImpl }).catch(() => "")
+      dialogue =
+        (summary
+          ? `【前文摘要：更早对话历史的压缩要点，视为已知背景】\n${summary}\n\n`
+          : `【前文省略提示：更早的约 ${droppedChars} 字符历史超出单轮长度上限，未随本轮发送。你看不到它们；被问到时如实说明前文缺失，不要编造其中内容。】\n\n`) + dialogue
+    }
     const promptText = buildSystemPrompt({ system, tools }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
     const { res: upstreamResponse } = await postChat({
       authorization,
@@ -120,10 +131,20 @@ export async function runTurn(opts) {
     let error = ""
     let code = ""
     let model = ""
+    let returnedSessionId = ""
     let emitted = false
     let streamedText = ""
     let card = false
     let heldOutput = ""
+    let lastFramePayload = ""
+    let lastFrame = null
+    const frameOf = (framePayload) => {
+      if (framePayload !== lastFramePayload) {
+        lastFramePayload = framePayload
+        lastFrame = parseFrame(framePayload)
+      }
+      return lastFrame
+    }
 
     const flushHeldOutput = () => {
       if (!heldOutput) return
@@ -134,13 +155,14 @@ export async function runTurn(opts) {
     }
 
     await readSse(upstreamResponse.body, (framePayload) => {
-      const frame = parseFrame(framePayload)
+      const frame = frameOf(framePayload)
       if (!frame || frame.skip) return
       if (frame.error) {
         error = frame.error
         code = frame.code || ""
       }
       if (frame.model) model = frame.model
+      if (frame.sessionId) returnedSessionId = frame.sessionId
       if (frame.card) card = true
       if (frame.reasoning && !error) {
         reasoning = appendDelta(reasoning, frame.reasoning)
@@ -160,7 +182,10 @@ export async function runTurn(opts) {
           }
         }
       }
-    }, { isFinishPayload: (framePayload) => parseFrame(framePayload).done === true })
+    }, {
+      isFinishPayload: (framePayload) => frameOf(framePayload).done === true,
+      renewsIdle: (framePayload) => !frameOf(framePayload).skip,
+    })
 
     if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && attempt < maxRetry && budget > 2000) {
       budget = Math.max(2000, Math.floor(budget / 2))
@@ -171,7 +196,7 @@ export async function runTurn(opts) {
     if (flushedTail) heldOutput += flushedTail
 
     const fullResponseText = splitter.text
-    const { calls, text, rejected } = extractToolCalls(fullResponseText, tools)
+    const { calls, text, rejected, afterMarkers } = extractToolCalls(fullResponseText, tools)
     const heldLooksBroken = BROKEN_MARKUP_PATTERN.test(heldOutput)
     const needsReminder =
       !error &&
@@ -209,6 +234,9 @@ export async function runTurn(opts) {
       promptText,
       dialogue,
       streamedText,
+      sessionId: returnedSessionId,
+      droppedChars,
+      afterMarkers,
     }
   }
 }

@@ -1,6 +1,74 @@
 import crypto from "node:crypto"
 
-import { postJson, resolveFetch } from "./api.mjs"
+import { UpstreamError, positiveMs, postJson, resolveFetch } from "./api.mjs"
+
+export function uploadTimeoutMs() {
+  return positiveMs(process.env.MCLOUD_UPLOAD_TIMEOUT_MS, 60_000)
+}
+
+const MAX_REMOTE_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
+export async function remoteUrlToBuffer(url, { fetchImpl = resolveFetch(), signal } = {}) {
+  const urlText = String(url || "")
+  if (!/^https?:\/\//i.test(urlText)) return null
+  const timeoutController = new AbortController()
+  const timeoutHandle = setTimeout(() => timeoutController.abort(), uploadTimeoutMs())
+  const onOuterAbort = () => timeoutController.abort()
+  if (signal?.aborted) timeoutController.abort()
+  else signal?.addEventListener("abort", onOuterAbort, { once: true })
+  try {
+    const remoteResponse = await fetchImpl(urlText, { signal: timeoutController.signal })
+    if (!remoteResponse.ok) {
+      throw new UpstreamError(`附件链接下载失败：HTTP ${remoteResponse.status}`, { status: 502 })
+    }
+    const declaredLength = Number(remoteResponse.headers.get("content-length") || 0)
+    if (declaredLength > MAX_REMOTE_ATTACHMENT_BYTES) {
+      throw new UpstreamError("附件超过 20MB：换一个小一点的文件", { status: 400 })
+    }
+    const remoteBytes = await readBodyCapped(remoteResponse, MAX_REMOTE_ATTACHMENT_BYTES)
+    if (!remoteBytes.length) throw new UpstreamError("附件链接下载到的文件是空的", { status: 400 })
+    const contentType = String(remoteResponse.headers.get("content-type") || "").split(";")[0].trim()
+    return { buffer: Buffer.from(remoteBytes), mime: contentType || "application/octet-stream" }
+  } catch (downloadError) {
+    if (timeoutController.signal.aborted && !signal?.aborted) {
+      throw new UpstreamError(`附件链接下载超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
+    }
+    throw downloadError
+  } finally {
+    clearTimeout(timeoutHandle)
+    signal?.removeEventListener("abort", onOuterAbort)
+  }
+}
+
+async function readBodyCapped(remoteResponse, byteLimit) {
+  const oversizeError = () => new UpstreamError("附件超过 20MB：换一个小一点的文件", { status: 400 })
+  if (typeof remoteResponse.body?.getReader !== "function") {
+    const wholeBytes = new Uint8Array(await remoteResponse.arrayBuffer())
+    if (wholeBytes.length > byteLimit) throw oversizeError()
+    return wholeBytes
+  }
+  const bodyReader = remoteResponse.body.getReader()
+  const receivedChunks = []
+  let totalLength = 0
+  for (;;) {
+    const readResult = await bodyReader.read()
+    if (readResult.done) break
+    const chunkBytes = readResult.value
+    totalLength += chunkBytes.length
+    if (totalLength > byteLimit) {
+      await bodyReader.cancel().catch(() => {})
+      throw oversizeError()
+    }
+    receivedChunks.push(chunkBytes)
+  }
+  const joinedBytes = new Uint8Array(totalLength)
+  let writeOffset = 0
+  for (const chunkBytes of receivedChunks) {
+    joinedBytes.set(chunkBytes, writeOffset)
+    writeOffset += chunkBytes.length
+  }
+  return joinedBytes
+}
 
 export function personalBase() {
   return (process.env.MCLOUD_PERSONAL_BASE || "https://personal-kd-njs.yun.139.com").replace(/\/+$/, "")
@@ -93,12 +161,28 @@ export async function uploadToCloud({
     const uploadUrl = String(uploadPart.uploadUrl || uploadPart.url || "")
     if (!uploadUrl) throw new Error("上传接口没给 uploadUrl（既不是秒传也没有分片地址）")
     if (!uploadId) uploadId = String(uploadPart.uploadId || createData.uploadId || "")
-    const putResponse = await fetchImpl(uploadUrl, {
-      method: "PUT",
-      headers: { "content-type": mime },
-      body: fileBuffer,
-      signal,
-    })
+    const putController = new AbortController()
+    const putTimer = setTimeout(() => putController.abort(), uploadTimeoutMs())
+    const onPutOuterAbort = () => putController.abort()
+    if (signal?.aborted) putController.abort()
+    else signal?.addEventListener("abort", onPutOuterAbort, { once: true })
+    let putResponse
+    try {
+      putResponse = await fetchImpl(uploadUrl, {
+        method: "PUT",
+        headers: { "content-type": mime },
+        body: fileBuffer,
+        signal: putController.signal,
+      })
+    } catch (putError) {
+      if (putController.signal.aborted && !signal?.aborted) {
+        throw new UpstreamError(`文件内容上传超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
+      }
+      throw putError
+    } finally {
+      clearTimeout(putTimer)
+      signal?.removeEventListener("abort", onPutOuterAbort)
+    }
     if (!putResponse.ok) {
       const putErrorText = await putResponse.text().catch(() => "")
       throw new Error(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`)
@@ -132,9 +216,17 @@ export function dataUrlToBuffer(url) {
   const payloadText = dataUrlMatch[3]
   const buffer = isBase64Payload
     ? Buffer.from(payloadText, "base64")
-    : Buffer.from(decodeURIComponent(payloadText), "utf8")
+    : Buffer.from(decodeURIComponentSafe(payloadText), "utf8")
   if (!buffer.length) return null
   return { buffer, mime }
+}
+
+function decodeURIComponentSafe(payloadText) {
+  try {
+    return decodeURIComponent(payloadText)
+  } catch {
+    throw new UpstreamError("附件 data URL 的百分号编码不合法", { status: 400 })
+  }
 }
 
 export function imageUrlOf(messagePart) {

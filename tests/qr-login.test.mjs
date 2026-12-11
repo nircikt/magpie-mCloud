@@ -23,10 +23,12 @@ function createFakeWindow({ panels = [], captured = null } = {}) {
         calls.notices.push(noticeText)
         return "notice-shown"
       },
-      async waitForCredential({ timeoutMs, verify }) {
+      async waitForCredential({ timeoutMs, verify, signal }) {
         calls.waits += 1
         calls.timeoutMs = timeoutMs
         calls.verify = verify
+        calls.signal = signal
+        if (signal?.aborted) return { ok: false, reason: "登录已取消" }
         return captured || { ok: false, reason: "还没拿到令牌" }
       },
       stop() {
@@ -74,6 +76,7 @@ test("扫码登录：登录页没出面板 → 明确报错并关窗口", async 
     openWindow: async () => fakeWindow,
     findBrowserExecutable: () => "chrome",
     wait: async () => {},
+    panelReadyTimeoutMs: 40,
   })
   const started = await method.authorize()
   const failureRecord = await started.callback()
@@ -105,4 +108,93 @@ test("扫码登录：令牌没通过校验 → 报错里带上原因", async () 
   const failureRecord = await started.callback()
   assert.equal(failureRecord.type, "failed")
   assert.match(failureRecord.error, /暂无权限/)
+})
+
+test("扫码登录：authorize 秒回不开窗，openWindow 只在 callback 里发生", async () => {
+  let openCount = 0
+  const { fakeWindow, calls } = createFakeWindow({
+    captured: { ok: true, account: PHONE, authorization: BASIC_TOKEN, userId: "user-7" },
+  })
+  const method = createQrLoginMethod({
+    openWindow: async () => {
+      openCount += 1
+      return fakeWindow
+    },
+    findBrowserExecutable: () => "chrome",
+  })
+  const started = await method.authorize()
+  assert.equal(openCount, 0, "authorize 阶段不许开窗口")
+  assert.equal(started.url, "")
+  assert.equal(started.opened, true)
+  assert.equal(started.method, "auto")
+  assert.equal(typeof started.callback, "function")
+  assert.match(started.instructions, /继续/, "文案要说明点继续后才开窗")
+  assert.match(started.instructions, /专用登录窗口/)
+  const successRecord = await started.callback()
+  assert.equal(openCount, 1, "点继续后才开窗口")
+  assert.equal(successRecord.type, "success")
+  assert.equal(calls.stops, 1)
+})
+
+test("扫码登录：开窗失败在 callback 里报 failed，authorize 不抛", async () => {
+  const method = createQrLoginMethod({
+    openWindow: async () => {
+      throw new Error("调试端口没起来")
+    },
+    findBrowserExecutable: () => "chrome",
+  })
+  const started = await method.authorize()
+  assert.equal(started.opened, true)
+  const failureRecord = await started.callback()
+  assert.equal(failureRecord.type, "failed")
+  assert.match(failureRecord.error, /登录窗口没打开/)
+  assert.match(failureRecord.error, /调试端口没起来/)
+})
+
+test("扫码登录：MCLOUD_DISABLE_CDP=1 → authorize 直接拦下，0 次开窗", async () => {
+  const savedDisableFlag = process.env.MCLOUD_DISABLE_CDP
+  process.env.MCLOUD_DISABLE_CDP = "1"
+  let openCount = 0
+  try {
+    const method = createQrLoginMethod({
+      openWindow: async () => {
+        openCount += 1
+        return createFakeWindow().fakeWindow
+      },
+      findBrowserExecutable: () => "chrome",
+    })
+    const started = await method.authorize()
+    assert.match(started.instructions, /MCLOUD_DISABLE_CDP/)
+    const failureRecord = await started.callback()
+    assert.equal(failureRecord.type, "failed")
+    assert.match(failureRecord.error, /MCLOUD_DISABLE_CDP/)
+    assert.equal(openCount, 0)
+  } finally {
+    if (savedDisableFlag === undefined) delete process.env.MCLOUD_DISABLE_CDP
+    else process.env.MCLOUD_DISABLE_CDP = savedDisableFlag
+  }
+})
+
+test("扫码登录：宿主传 signal → 透传给 waitForCredential，取消后报登录已取消并关窗", async () => {
+  const { fakeWindow, calls } = createFakeWindow()
+  const method = createQrLoginMethod({ openWindow: async () => fakeWindow, findBrowserExecutable: () => "chrome" })
+  const started = await method.authorize()
+  const abortController = new AbortController()
+  abortController.abort()
+  const failureRecord = await started.callback({ signal: abortController.signal })
+  assert.equal(calls.signal, abortController.signal, "signal 必须透传")
+  assert.equal(failureRecord.type, "failed")
+  assert.match(failureRecord.error, /登录已取消/)
+  assert.equal(calls.stops, 1, "取消也要关窗口")
+})
+
+test("扫码登录：不传 signal 时保持原行为", async () => {
+  const { fakeWindow, calls } = createFakeWindow({
+    captured: { ok: true, account: PHONE, authorization: BASIC_TOKEN },
+  })
+  const method = createQrLoginMethod({ openWindow: async () => fakeWindow, findBrowserExecutable: () => "chrome" })
+  const started = await method.authorize()
+  const successRecord = await started.callback()
+  assert.equal(calls.signal, undefined)
+  assert.equal(successRecord.type, "success")
 })

@@ -1,7 +1,7 @@
 import { renderToolManual } from "./tools.mjs"
 
 export const DEFAULT_BUDGET = 14000
-export const MAX_BUDGET = 30000
+export const MAX_BUDGET = 40000
 
 export function contentToText(content) {
   if (content == null) return ""

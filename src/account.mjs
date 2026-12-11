@@ -92,6 +92,10 @@ export function modelSwitchNeeded({ authorization, modelType }) {
   return recallCacheRecord(lastModelType, cacheKeyOf(authorization)) !== modelType
 }
 
+export function accountQueueBusy(authorization) {
+  return accountQueues.has(cacheKeyOf(authorization))
+}
+
 export function runAccountExclusive(authorization, task) {
   const queueKey = cacheKeyOf(authorization)
   const previousTask = accountQueues.get(queueKey) || Promise.resolve()

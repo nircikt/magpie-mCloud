@@ -66,7 +66,7 @@ function leadCopyText(leadCopyValue) {
 function meaningfulErrorMessage(errorText) {
   const trimmedText = typeof errorText === "string" ? errorText.trim() : ""
   if (!trimmedText) return ""
-  return /失败|错误|异常|超时|拒绝|无效|error|fail|timeout|denied|invalid/i.test(trimmedText) ? trimmedText : ""
+  return /失败|错误|异常|超时|拒绝|无效|不足|用完|耗尽|额度|权益|余额|频繁|限流|超出|限制|error|fail|timeout|denied|invalid|quota|limit|rate/i.test(trimmedText) ? trimmedText : ""
 }
 
 export function appendDelta(previousText, deltaChunk) {
@@ -79,7 +79,7 @@ export function bodyIdleMs() {
   return positiveMs(process.env.MCLOUD_BODY_IDLE_MS, 60_000)
 }
 
-export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinishPayload = () => false } = {}) {
+export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinishPayload = () => false, renewsIdle = () => true } = {}) {
   if (!body) return
   const reader = body.getReader()
   const textDecoder = new TextDecoder()
@@ -93,6 +93,7 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
     if (!trimmedLine.startsWith("data:")) return
     const framePayload = trimmedLine.slice(5).trim()
     onPayload(framePayload)
+    if (renewsIdle(framePayload)) idleDeadline = Date.now() + idleMs
     if (isFinishPayload(framePayload)) finished = true
   }
   for (;;) {
@@ -117,7 +118,6 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
     const { done, value } = readResult
     if (done) break
     lineBuffer += textDecoder.decode(value, { stream: true })
-    if (/(?:^|\n)data:/.test(lineBuffer)) idleDeadline = Date.now() + idleMs
     const lines = lineBuffer.split(/\r?\n/)
     lineBuffer = lines.pop() ?? ""
     for (const line of lines) {

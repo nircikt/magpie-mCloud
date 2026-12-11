@@ -93,23 +93,30 @@ export function extractToolCalls(text, tools) {
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
-  if (!availableToolNames.size || !sourceText.includes("<tool_call"))
-    return { calls: [], text: sourceText.replace(WRAPPER_RE, ""), rejected: [] }
+  if (!availableToolNames.size || !sourceText.includes(MARKER_OPEN.slice(0, -1)))
+    return { calls: [], text: sourceText.replace(WRAPPER_RE, ""), rejected: [], afterMarkers: "" }
 
   const calls = []
   const rejected = []
+  const consumedRanges = []
   const strippedText = sourceText.replace(WRAPPER_RE, "")
+  const closeMarkerLength = MARKER_CLOSE.length
+  const insideConsumedRange = (position) =>
+    consumedRanges.some(([rangeStart, rangeEnd]) => position >= rangeStart && position < rangeEnd)
 
-  const openPattern = /<tool_call>/g
+  const openPattern = new RegExp(MARKER_OPEN, "g")
   let openMatch
   while ((openMatch = openPattern.exec(strippedText))) {
+    if (insideConsumedRange(openMatch.index)) continue
     const markerStart = openMatch.index + openMatch[0].length
     let searchIndex = markerStart
     let markerBody = ""
     let parsedCall = null
+    let consumedEnd = -1
     for (;;) {
-      const markerEnd = strippedText.indexOf("</tool_call>", searchIndex)
+      const markerEnd = strippedText.indexOf(MARKER_CLOSE, searchIndex)
       if (markerEnd < 0) break
+      consumedEnd = markerEnd + closeMarkerLength
       markerBody = strippedText.slice(markerStart, markerEnd).trim()
       try {
         parsedCall = JSON.parse(markerBody)
@@ -124,6 +131,7 @@ export function extractToolCalls(text, tools) {
       if (parsedCall && typeof parsedCall === "object") break
       searchIndex = markerEnd + 1
     }
+    if (consumedEnd >= 0) consumedRanges.push([openMatch.index, consumedEnd])
     if (!parsedCall || typeof parsedCall !== "object") {
       rejected.push(markerBody.slice(0, 120))
       continue
@@ -148,12 +156,18 @@ export function extractToolCalls(text, tools) {
     })
   }
 
-  const remainingText = strippedText
-    .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim()
+  const sortedRanges = consumedRanges.slice().sort((leftRange, rightRange) => leftRange[0] - rightRange[0])
+  let remainingText = ""
+  let cursor = 0
+  for (const [rangeStart, rangeEnd] of sortedRanges) {
+    if (rangeStart > cursor) remainingText += strippedText.slice(cursor, rangeStart)
+    cursor = Math.max(cursor, rangeEnd)
+  }
+  const afterMarkers = strippedText.slice(cursor)
+  remainingText += afterMarkers
+  remainingText = remainingText.replace(/\n{3,}/g, "\n\n").trim()
 
-  return { calls, text: remainingText, rejected }
+  return { calls, text: remainingText, rejected, afterMarkers }
 }
 
 export function validateArguments(argsJson, tools, name) {
@@ -190,6 +204,8 @@ export function validateArguments(argsJson, tools, name) {
       (declaredTypes.includes("number") && actualType === "number") ||
       (declaredTypes.includes("integer") && actualType === "number" && Number.isInteger(argumentObject[propertyKey]))
     if (!typeMatches) return `参数 ${propertyKey} 应为 ${declaredTypes.join(" 或 ")}，实际是 ${actualType}`
+    if (Array.isArray(propertySchema.enum) && !propertySchema.enum.includes(argumentObject[propertyKey]))
+      return `参数 ${propertyKey} 只能是 ${propertySchema.enum.join(" / ")} 之一`
   }
   return ""
 }

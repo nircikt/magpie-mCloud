@@ -185,7 +185,8 @@ test("附件上传失败：明确报错，不发对话请求，也不静默丢�
         ],
       }),
     })
-    assert.equal(responseObject.status, 502)
+    assert.equal(responseObject.status, 500, "上游上传 500 要原样透传状态码")
+    assert.equal(responseObject.headers.get("x-magpie-sign-in"), "kept", "上传故障不该打死账号")
     const errorBody = await responseObject.json()
     assert.match(errorBody.error.message, /附件上传失败/)
     assert.match(errorBody.error.message, /上传服务暂时不可用/)

@@ -10,6 +10,15 @@ const LOGIN_WAIT_MS = 120_000
 const POLL_INTERVAL_MS = 1200
 const HANDS_OFF_MS = 6000
 const CAPTCHA_POLL_INTERVAL_MS = 3000
+const BROWSER_DISABLED_TEXT = "短信登录被环境变量 MCLOUD_DISABLE_CDP 关掉了。删掉这个环境变量再试。"
+
+const COUNTDOWN_TEXT_SCRIPT = `(() => {
+  const countdownNode = [...document.querySelectorAll("span,div,button,a")].find((node) => {
+    const nodeText = (node.innerText || "").trim()
+    return !!node.offsetParent && nodeText.length < 12 && /^\\d+\\s*秒/.test(nodeText)
+  })
+  return countdownNode ? (countdownNode.innerText || "").trim() : ""
+})()`
 
 export function normalizeMobile(rawMobile) {
   const digitsOnly = String(rawMobile || "").replace(/[\s-]/g, "").replace(/^\+?86/, "")
@@ -102,15 +111,31 @@ export function createSmsLoginMethod({
 
   const waitForSendConfirmation = async (flow) => {
     const deadline = now() + SEND_CONFIRM_WINDOW_MS
-    let panel = null
-    await wait(HANDS_OFF_MS)
+    const handsOffDeadline = now() + HANDS_OFF_MS
     for (;;) {
       if (flow.loginWindow.smsSendRequested?.() === true) return flow.loginWindow.readPanel().catch(() => null)
-      panel = await flow.loginWindow.readPanel().catch(() => null)
+      const panel = await flow.loginWindow.readPanel().catch(() => null)
       const captchaShown = panel && panel.captchaNodes > 0
-      if (captchaShown || now() > deadline) return panel
-      await wait(CAPTCHA_POLL_INTERVAL_MS)
+      const sendConfirmed = panel && (panel.countdown > 0 || panel.resendButton > 0)
+      if (captchaShown || sendConfirmed || now() > deadline) return panel
+      const remainingHandsOffMs = handsOffDeadline - now()
+      await wait(remainingHandsOffMs > 0 ? Math.min(CAPTCHA_POLL_INTERVAL_MS, remainingHandsOffMs) : CAPTCHA_POLL_INTERVAL_MS)
     }
+  }
+
+  const readCountdownSeconds = async (flow) => {
+    if (typeof flow.loginWindow.evaluate !== "function") return 0
+    const countdownText = await flow.loginWindow.evaluate(COUNTDOWN_TEXT_SCRIPT).catch(() => "")
+    const secondsMatch = /^(\d+)\s*秒/.exec(String(countdownText || "").trim())
+    return secondsMatch ? Number(secondsMatch[1]) : 0
+  }
+
+  const resendThrottlePrompt = async (flow) => {
+    const resendPanel = await flow.loginWindow.readPanel().catch(() => null)
+    if (!resendPanel || !(resendPanel.countdown > 0) || resendPanel.resendButton > 0) return null
+    const countdownSeconds = await readCountdownSeconds(flow)
+    const countdownHint = countdownSeconds > 0 ? `还剩约 ${countdownSeconds} 秒` : "还没结束"
+    return smsCodePrompt(`短信重发在倒计时（${countdownHint}）：等倒计时结束再输 0，或直接填收到的验证码`)
   }
 
   const sendCode = async (flow) => {
@@ -144,7 +169,7 @@ export function createSmsLoginMethod({
     return smsCodePrompt(`${clickHint}：手机收到短信就直接填；没收到请在登录窗口里手动操作（滑块要拖）${captchaReport}`)
   }
 
-  const submitCode = async (flow, smsCode) => {
+  const submitCode = async (flow, smsCode, signal) => {
     const fillResult = await flow.loginWindow.fillVisibleInput({ maxLength: 6, text: smsCode }).catch(() => "error")
     if (fillResult !== "filled") {
       flow.stage = "code"
@@ -153,7 +178,7 @@ export function createSmsLoginMethod({
     await flow.loginWindow.clickText("登录/注册").catch(() => 0)
     await flow.loginWindow.clickText("登录").catch(() => 0)
     flow.stage = "verifying"
-    const captured = await flow.loginWindow.waitForCredential({ timeoutMs: LOGIN_WAIT_MS, verify: verifyCredential })
+    const captured = await flow.loginWindow.waitForCredential({ timeoutMs: LOGIN_WAIT_MS, verify: verifyCredential, signal })
     if (!captured.ok) {
       flow.stage = "code"
       return smsCodePrompt(`${captured.reason}。可以再输一次验证码，或输入 0 重发`)
@@ -169,13 +194,14 @@ export function createSmsLoginMethod({
     return null
   }
 
-  async function ask(inputs = {}) {
+  async function ask(inputs = {}, { signal } = {}) {
     const flow = activeFlow()
     const hasInputs = Object.keys(inputs || {}).length > 0
 
     if (!flow) {
       if (hasInputs) return null
       closeFlow(pendingFlow)
+      if (process.env.MCLOUD_DISABLE_CDP === "1") throw new Error(BROWSER_DISABLED_TEXT)
       if (!findBrowserExecutable(process.env)) throw new Error("没找到 Chrome/Edge：装一个，或用 MCLOUD_BROWSER_EXE 指定路径")
       const loginWindow = await openWindow()
       lastFailureMessage = ""
@@ -191,12 +217,22 @@ export function createSmsLoginMethod({
       return mobilePrompt()
     }
 
+    if (!hasInputs) {
+      closeFlow(flow, "新的短信登录已开始，旧的那条作废")
+      pendingFlow = null
+      return ask({}, { signal })
+    }
+
     if (flow.stage === "verified") return null
     if (flow.stage === "code") {
       const rawCode = String(inputs.sms_code ?? "").trim()
-      if (rawCode === "0") return sendCode(flow)
+      if (rawCode === "0") {
+        const throttlePrompt = await resendThrottlePrompt(flow)
+        if (throttlePrompt) return throttlePrompt
+        return sendCode(flow)
+      }
       if (!validSmsCode(rawCode)) return smsCodePrompt("请输入 6 位数字验证码；输入 0 可重发")
-      return submitCode(flow, rawCode)
+      return submitCode(flow, rawCode, signal)
     }
     if (!Object.hasOwn(inputs, "mobile")) return mobilePrompt()
     const phone = normalizeMobile(inputs.mobile)
@@ -206,6 +242,12 @@ export function createSmsLoginMethod({
   }
 
   async function authorize(_inputs = {}) {
+    if (process.env.MCLOUD_DISABLE_CDP === "1") {
+      const disabledFlow = pendingFlow
+      pendingFlow = null
+      closeFlow(disabledFlow, BROWSER_DISABLED_TEXT)
+      return { type: "failed", error: BROWSER_DISABLED_TEXT }
+    }
     const flow = pendingFlow
     const completedCredential = flow?.stage === "verified" ? flow.credential : null
     const failureMessage = flow?.failure || lastFailureMessage || "短信登录未完成，请重新登录"

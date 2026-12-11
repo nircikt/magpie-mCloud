@@ -1,5 +1,6 @@
 import {
   accountModels,
+  accountQueueBusy,
   ensureModel,
   ensureUserId,
   modelSwitchNeeded,
@@ -17,7 +18,7 @@ import { contentToText } from "./src/prompt.mjs"
 import { createQrLoginMethod } from "./src/qr-login.mjs"
 import { createSmsLoginMethod } from "./src/sms-login.mjs"
 import { formatTokens, readTokenBenefit } from "./src/usage.mjs"
-import { ATTACH, dataUrlToBuffer, imageUrlOf, uploadName, uploadToCloud } from "./src/upload.mjs"
+import { ATTACH, dataUrlToBuffer, imageUrlOf, remoteUrlToBuffer, uploadName, uploadToCloud } from "./src/upload.mjs"
 
 const PROVIDER_SDK = "@ai-sdk/openai-compatible"
 
@@ -66,7 +67,8 @@ async function collectAttachment({ authorization, messages, signal }) {
   for (const contentPart of lastUser.content) {
     if (fileList.length >= MAX_ATTACHMENTS) break
     if (contentPart?.type === "image_url" || contentPart?.type === "image") {
-      const imageFile = dataUrlToBuffer(imageUrlOf(contentPart))
+      const imageUrl = imageUrlOf(contentPart)
+      const imageFile = dataUrlToBuffer(imageUrl) || (await remoteUrlToBuffer(imageUrl, { signal }))
       if (!imageFile) continue
       const uploadedImage = await uploadToCloud({
         authorization,
@@ -80,9 +82,9 @@ async function collectAttachment({ authorization, messages, signal }) {
     }
     if (contentPart?.type === "file" || contentPart?.type === "input_file") {
       const documentName = contentPart.filename || contentPart.file?.filename || contentPart.name || "file"
-      const documentFile = dataUrlToBuffer(
-        contentPart.file?.file_data || contentPart.file_data || contentPart.data || contentPart.file?.data,
-      )
+      const documentSource =
+        contentPart.file?.file_data || contentPart.file_data || contentPart.data || contentPart.file?.data
+      const documentFile = dataUrlToBuffer(documentSource) || (await remoteUrlToBuffer(documentSource, { signal }))
       if (!documentFile) continue
       const uploadedDocument = await uploadToCloud({
         authorization,
@@ -103,7 +105,7 @@ async function collectAttachment({ authorization, messages, signal }) {
 function readRawCredential(auth) {
   if (!auth) return ""
   if (typeof auth === "string") return auth
-  for (const field of ["key", "access", "refresh"]) if (typeof auth[field] === "string" && auth[field]) return auth[field]
+  for (const field of ["key", "access"]) if (typeof auth[field] === "string" && auth[field]) return auth[field]
   return ""
 }
 
@@ -112,25 +114,36 @@ function credentialOf(auth) {
   if (!rawToken) {
     return {
       ok: false,
+      missing: true,
       response: signInRequired(
         "还没有登录：给「移动云盘灵犀」添加账号，用浏览器登录一次",
       ),
     }
   }
   const normalizedCredential = normalizeCredential(rawToken)
-  if (!normalizedCredential.ok) return { ok: false, response: signInRequired(normalizedCredential.message) }
-  if (isExpired(normalizedCredential.credential)) {
-    return {
-      ok: false,
-      response: jsonError(
-        401,
-        `令牌已在 ${normalizedCredential.credential.expiresAt} 过期：重新登录云盘、粘一条新的 Basic 令牌即可（不用重启）`,
-        CODES.sessionExpired,
-        "authentication_error",
-      ),
-    }
-  }
+  if (!normalizedCredential.ok) return { ok: false, missing: false, response: signInRequired(normalizedCredential.message) }
   return { ok: true, credential: normalizedCredential.credential }
+}
+
+const expiryConfirmations = (globalThis.__magpieMcloudExpiryConfirm ??= new Map())
+
+async function expiredForReal(credential, signal) {
+  if (!isExpired(credential)) return false
+  const cacheKey = credential.authorization
+  const cached = expiryConfirmations.get(cacheKey)
+  if (cached && Date.now() - cached.checkedAt < 10 * 60_000) return !cached.alive
+  const verification = await verifyAuthorization({ authorization: cacheKey, signal }).catch(() => ({ ok: false }))
+  expiryConfirmations.set(cacheKey, { checkedAt: Date.now(), alive: verification.ok })
+  return !verification.ok
+}
+
+function expiredResponse(credential) {
+  return jsonError(
+    401,
+    `令牌已在 ${credential.expiresAt} 过期：重新登录云盘、粘一条新的 Basic 令牌即可（不用重启）`,
+    CODES.sessionExpired,
+    "authentication_error",
+  )
 }
 
 async function verifyCredential(authorization) {
@@ -142,12 +155,12 @@ async function verifyCredential(authorization) {
 function successFrom(loginResult) {
   const maskedAccount = maskPhone(loginResult.account) || String(loginResult.account || "") || "云盘账号"
   return {
-    type: "success",
     key: loginResult.authorization,
     accountId: maskedAccount,
     ...(loginResult.userId ? { uid: loginResult.userId } : {}),
     ...(loginResult.expiresAt ? { expires: loginResult.expiresAt } : {}),
     metadata: { kind: "mcloud-basic", phone: maskedAccount, ...(loginResult.unverified ? { unverified: true } : {}) },
+    type: "success",
   }
 }
 
@@ -213,10 +226,12 @@ function turnErrorResponse(turnResult) {
 }
 
 function attachmentFailure(attachmentError) {
-  return jsonError(
-    502,
-    `附件上传失败：${String(attachmentError?.message || attachmentError)}。文件没有送到云盘；去掉附件重发，或稍后再试。`,
-    CODES.upstreamError,
+  if (attachmentError?.name === "AbortError") return errorResponse(attachmentError)
+  const failureMessage = `附件上传失败：${String(attachmentError?.message || attachmentError)}。文件没有送到云盘；去掉附件重发，或稍后再试。`
+  const upstreamStatus = Number(attachmentError?.status) || 0
+  const normalizedStatus = upstreamStatus >= 400 && upstreamStatus <= 599 ? upstreamStatus : 502
+  return errorResponse(
+    Object.assign(new Error(failureMessage), { status: normalizedStatus, code: attachmentError?.code }),
   )
 }
 
@@ -247,35 +262,25 @@ export const LingxiPlugin = async (_input, options) => {
           async authorize() {
             if (process.env.MCLOUD_DISABLE_CDP === "1") return browserWindowUnavailable(BROWSER_DISABLED_TEXT)
             if (!findBrowser(process.env)) return browserWindowUnavailable()
-            let loginSession
-            try {
-              loginSession = await startLoginWindow({ url: LOGIN_PAGE })
-            } catch (launchError) {
-              const launchMessage = String(launchError?.message || launchError)
-              return {
-                url: "",
-                opened: true,
-                method: "auto",
-                instructions: `登录窗口没打开。${launchMessage}`,
-                async callback() {
-                  return { type: "failed", error: `登录窗口没打开。${launchMessage}` }
-                },
-              }
-            }
-
-            await loginSession
-              .showNotice("这是插件开的临时登录窗口：登录完成后回到 magpie 点「继续」，插件会自动取令牌并关掉本窗口。")
-              .catch(() => null)
-
             return {
               url: "",
               opened: true,
               method: "auto",
               instructions:
-                "已经打开一个专门的登录窗口：在里面用短信、扫码或密码登录云盘（滑块验证码要拖一下），" +
-                "登录成功后回到这里点「继续」。这个窗口是临时的，取完令牌会自动关掉。",
+                "点「继续」后插件会打开一个专门的登录窗口：在里面用短信、扫码或密码登录云盘（滑块验证码要拖一下）。" +
+                "登录成功后插件自动取令牌并关掉窗口，不用再点一次。这个窗口是临时的。",
               async callback() {
+                let loginSession
                 try {
+                  loginSession = await startLoginWindow({ url: LOGIN_PAGE })
+                } catch (launchError) {
+                  const launchMessage = String(launchError?.message || launchError)
+                  return { type: "failed", error: `登录窗口没打开。${launchMessage}` }
+                }
+                try {
+                  await loginSession
+                    .showNotice("这是插件开的临时登录窗口：登录完成后插件会自动取令牌并关掉本窗口。")
+                    .catch(() => null)
                   const captured = await loginSession.waitForCredential({ verify: verifyCredential })
                   if (captured.ok) {
                     return successFrom({
@@ -346,6 +351,7 @@ export const LingxiPlugin = async (_input, options) => {
             const credentialState = credentialOf(await getAuth())
             if (!credentialState.ok) return credentialState.response
             const credential = credentialState.credential
+            if (await expiredForReal(credential)) return expiredResponse(credential)
 
             if (/\/models$/.test(pathname)) {
               try {
@@ -405,7 +411,7 @@ export const LingxiPlugin = async (_input, options) => {
                   authorization: credential.authorization,
                   modelId,
                   signal: abortController.signal,
-                }).catch(() => "")
+                })
               }
             } catch (errorObject) {
               return errorResponse(errorObject)
@@ -454,7 +460,8 @@ export const LingxiPlugin = async (_input, options) => {
             }
 
             const callTurn = (hooks) =>
-              modelSwitchNeeded({ authorization: credential.authorization, modelType: resolvedModelType })
+              modelSwitchNeeded({ authorization: credential.authorization, modelType: resolvedModelType }) ||
+              accountQueueBusy(credential.authorization)
                 ? runAccountExclusive(credential.authorization, () => executeTurn(hooks))
                 : executeTurn(hooks)
 
@@ -624,9 +631,28 @@ export const LingxiPlugin = async (_input, options) => {
                     )
                     const streamedText = String(turnResult.streamedText || "")
                     const resultText = String(turnResult.text || "")
-                    if (resultText && (!streamedText || resultText.startsWith(streamedText)) && resultText.length > streamedText.length) {
-                      send(chunkFrame({ content: resultText.slice(streamedText.length) }))
+                    const afterMarkers = String(turnResult.afterMarkers || "")
+                    const collapseBlank = (blankText) => blankText.replace(/\n{3,}/g, "\n\n")
+                    let tailText = ""
+                    if (resultText && !streamedText) {
+                      tailText = resultText
+                    } else if (resultText && streamedText) {
+                      const alignedPrefix = [
+                        streamedText,
+                        streamedText.trimEnd(),
+                        streamedText.trimStart(),
+                        streamedText.trim(),
+                      ].find((candidatePrefix) => candidatePrefix && resultText.startsWith(candidatePrefix))
+                      if (alignedPrefix !== undefined) tailText = resultText.slice(alignedPrefix.length)
+                      else if (!streamedText.trim()) tailText = resultText
+                      else {
+                        const normalizedStreamed = collapseBlank(streamedText)
+                        const normalizedResult = collapseBlank(resultText)
+                        if (normalizedResult.startsWith(normalizedStreamed)) tailText = normalizedResult.slice(normalizedStreamed.length)
+                        else tailText = afterMarkers
+                      }
                     }
+                    if (tailText) send(chunkFrame({ content: tailText }))
                     send(chunkFrame({}, turnResult.toolCalls.length ? "tool_calls" : "stop"))
                     send({
                       id: messageId,
@@ -669,10 +695,10 @@ export const LingxiPlugin = async (_input, options) => {
           try {
             failureMessage = JSON.parse(failureText)?.error?.message || ""
           } catch {}
-          return { error: failureMessage || "灵犀令牌不可用，请重新登录", signIn: "expired" }
+          return { error: failureMessage || "灵犀令牌不可用，请重新登录", signIn: credentialState.missing ? "expired" : "kept" }
         }
         const activeCredential = credentialState.credential
-        const expired = isExpired(activeCredential)
+        const expired = await expiredForReal(activeCredential, signal)
         const until = activeCredential.expiresAt || undefined
 
         let tokenWindow = null
@@ -713,7 +739,7 @@ export const LingxiPlugin = async (_input, options) => {
       async models(_provider, { auth } = {}) {
         const credentialState = credentialOf(auth)
         if (!credentialState.ok) return fallbackCatalog("未登录：显示内置模型清单")
-        if (isExpired(credentialState.credential)) {
+        if (await expiredForReal(credentialState.credential)) {
           throw Object.assign(new Error("灵犀令牌已过期：重新登录云盘，粘一条新的 Basic 令牌"), { signIn: "expired" })
         }
         try {

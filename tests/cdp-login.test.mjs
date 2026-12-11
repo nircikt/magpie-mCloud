@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import fileSystem from "node:fs"
+import operatingSystem from "node:os"
 import path from "node:path"
 import test from "node:test"
 
@@ -21,7 +23,7 @@ import {
 test("启动参数：独立 profile + 调试端口 + 登录页，且不影响用户日常浏览器", () => {
   const args = launchArgs({ port: 9222, profile: "C:\\tmp\\p", url: "https://yun.139.com/w/#/" })
   assert.ok(args.includes("--remote-debugging-port=9222"))
-  assert.ok(args.includes("--remote-allow-origins=*"))
+  assert.ok(!args.includes("--remote-allow-origins=*"), "CDP 客户端不带 Origin，不该放开全部 origin")
   assert.ok(args.some((launchArgument) => launchArgument.startsWith("--user-data-dir=C:\\tmp\\p")), "必须用独立 profile")
   assert.ok(args.includes("--no-first-run"))
   assert.equal(args.at(-1), "https://yun.139.com/w/#/", "URL 放最后，Chrome 才当页面打开")
@@ -222,4 +224,264 @@ test("标签页选择：挂在 about:blank 上，等登录页出现就要重挂"
   assert.equal(shouldReplacePageTarget("", targetList), true)
   assert.equal(shouldReplacePageTarget("https://yun.139.com/w/#/", targetList), false)
   assert.equal(shouldReplacePageTarget("about:blank", []), false, "页面还没起来时先别重挂")
+})
+
+const TEST_PHONE = "13800138000"
+
+function makeLoginProfile({ withEndpoint = true } = {}) {
+  const profileDirectory = fileSystem.mkdtempSync(path.join(operatingSystem.tmpdir(), "mcloud-cdp-test-"))
+  if (withEndpoint) {
+    fileSystem.writeFileSync(path.join(profileDirectory, "DevToolsActivePort"), "9222\n/devtools/browser/fake-browser\n")
+  }
+  return profileDirectory
+}
+
+function testEnvironment(profileDirectory, extraEnv = {}) {
+  return { ...process.env, MCLOUD_BROWSER_EXE: process.execPath, MCLOUD_LOGIN_PROFILE: profileDirectory, ...extraEnv }
+}
+
+function createFakeCdp({ pageState = null, endpointAlive = true } = {}) {
+  const state = { endpointAlive, pageState }
+  const calls = { browserMethods: [], pageMethods: [], browserClosed: 0 }
+  const closeHandlers = []
+  let pageEventHandler = null
+  const fakeBrowserClient = {
+    async call(method) {
+      calls.browserMethods.push(method)
+      if (method === "Storage.getCookies") return { cookies: [] }
+      return {}
+    },
+    close() {
+      calls.browserClosed += 1
+    },
+    onClose(handler) {
+      closeHandlers.push(handler)
+    },
+  }
+  const fakePageClient = {
+    async call(method) {
+      calls.pageMethods.push(method)
+      if (method === "Runtime.evaluate") {
+        return { result: { value: state.pageState ? JSON.stringify(state.pageState) : null } }
+      }
+      return {}
+    },
+    close() {},
+    onClose() {},
+  }
+  const connectImpl = async (websocketUrl, onEvent) => {
+    if (websocketUrl.includes("/devtools/browser/")) return fakeBrowserClient
+    pageEventHandler = onEvent
+    return fakePageClient
+  }
+  const fetchImpl = async (requestUrl) => {
+    const urlText = String(requestUrl)
+    if (urlText.includes("/json/version")) return { ok: state.endpointAlive }
+    if (urlText.includes("/json/list")) {
+      return {
+        ok: true,
+        async json() {
+          return [
+            {
+              id: "page-1",
+              type: "page",
+              url: "https://yun.139.com/w/#/",
+              webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/page-1",
+            },
+          ]
+        },
+      }
+    }
+    return {
+      ok: false,
+      async json() {
+        return []
+      },
+    }
+  }
+  const emitPageEvent = (message) => {
+    if (pageEventHandler) pageEventHandler(message)
+  }
+  return { state, calls, closeHandlers, connectImpl, fetchImpl, emitPageEvent }
+}
+
+function basicAuthorizationOfToken(tokenText) {
+  return `Basic ${Buffer.from(`mobile:${TEST_PHONE}:${tokenText}`, "utf8").toString("base64")}`
+}
+
+test("复用窗口：stop() 发 Browser.close，ws close 事件把 exited 置真", async () => {
+  const profileDirectory = makeLoginProfile()
+  const fakeCdp = createFakeCdp()
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    assert.equal(loginWindow.persistentProfile, true)
+    assert.equal(loginWindow.exited, false)
+    loginWindow.stop()
+    await new Promise((resolveStop) => setTimeout(resolveStop, 20))
+    assert.ok(fakeCdp.calls.browserMethods.includes("Browser.close"), "复用窗口必须用浏览器级 CDP 连接关窗口")
+    assert.equal(fakeCdp.calls.browserClosed, 1)
+    assert.equal(fakeCdp.closeHandlers.length, 1, "要挂 ws close 监听")
+    fakeCdp.closeHandlers.forEach((closeHandler) => closeHandler())
+    assert.equal(loginWindow.exited, true, "ws 断开要判定窗口已退出")
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("复用窗口：/json/version 轮询失败 → waitForCredential 报窗口已关", async () => {
+  const profileDirectory = makeLoginProfile()
+  const fakeCdp = createFakeCdp()
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    fakeCdp.state.endpointAlive = false
+    const captured = await loginWindow.waitForCredential({ timeoutMs: 60_000, intervalMs: 20 })
+    assert.equal(captured.ok, false)
+    assert.match(captured.reason, /登录窗口被关闭/)
+    assert.equal(loginWindow.exited, true)
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("超时兜底：verify 已拒绝的候选不许当 ok 返回", async () => {
+  const profileDirectory = makeLoginProfile()
+  const rejectedAuthorization = basicAuthorizationOfToken("z".repeat(40))
+  const fakeCdp = createFakeCdp({ pageState: { ls: [["login_tokenInfo", rejectedAuthorization]] } })
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    let verifyCalls = 0
+    const captured = await loginWindow.waitForCredential({
+      timeoutMs: 150,
+      intervalMs: 20,
+      verify: async () => {
+        verifyCalls += 1
+        return { ok: false, reason: "令牌无效" }
+      },
+    })
+    assert.ok(verifyCalls >= 1, "候选必须真的走过 verify")
+    assert.equal(captured.ok, false, "被拒绝的候选不能被兜底接受")
+    assert.match(captured.reason, /令牌无效/)
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("超时兜底：未被拒绝的 observed 候选仍可按 unverified 接受", async () => {
+  const profileDirectory = makeLoginProfile()
+  const rejectedAuthorization = basicAuthorizationOfToken("z".repeat(40))
+  const observedAuthorization = basicAuthorizationOfToken("v".repeat(40))
+  const fakeCdp = createFakeCdp({ pageState: { ls: [["login_tokenInfo", rejectedAuthorization]] } })
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    let injected = false
+    const captured = await loginWindow.waitForCredential({
+      timeoutMs: 0,
+      intervalMs: 20,
+      verify: async () => ({ ok: false, reason: "令牌无效" }),
+      onProgress: async () => {
+        if (injected) return
+        injected = true
+        await new Promise((resolveInject) => setTimeout(resolveInject, 5))
+        fakeCdp.emitPageEvent({
+          method: "Network.requestWillBeSentExtraInfo",
+          params: { headers: { authorization: observedAuthorization } },
+        })
+      },
+    })
+    assert.equal(captured.ok, true)
+    assert.equal(captured.unverified, true)
+    assert.equal(captured.authorization, observedAuthorization)
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("waitForCredential：signal 已 abort → 立即返回登录已取消", async () => {
+  const profileDirectory = makeLoginProfile()
+  const fakeCdp = createFakeCdp()
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    const abortController = new AbortController()
+    abortController.abort()
+    const startedAt = Date.now()
+    const captured = await loginWindow.waitForCredential({ timeoutMs: 60_000, signal: abortController.signal })
+    assert.equal(captured.ok, false)
+    assert.equal(captured.reason, "登录已取消")
+    assert.ok(Date.now() - startedAt < 2000, "取消要立即返回，不等超时")
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("fresh profile：stop 后等进程 exit 再删目录，杀进程行为保持", async () => {
+  const profileDirectory = makeLoginProfile({ withEndpoint: false })
+  const fakeCdp = createFakeCdp()
+  let exitHandler = null
+  let killCalls = 0
+  const spawnCalls = []
+  const spawnImpl = (executablePath, spawnArguments) => {
+    spawnCalls.push({ executablePath, spawnArguments })
+    if (String(executablePath).includes("taskkill")) return { on() {}, pid: 0 }
+    fileSystem.writeFileSync(path.join(profileDirectory, "DevToolsActivePort"), "9222\n/devtools/browser/fake-browser\n")
+    return {
+      pid: 4242,
+      on(eventName, handler) {
+        if (eventName === "exit") exitHandler = handler
+      },
+      kill() {
+        killCalls += 1
+        if (exitHandler) exitHandler()
+      },
+    }
+  }
+  const loginWindow = await startLoginWindow({
+    env: testEnvironment(profileDirectory, { MCLOUD_LOGIN_PROFILE: "fresh" }),
+    profilePath: profileDirectory,
+    connectImpl: fakeCdp.connectImpl,
+    fetchImpl: fakeCdp.fetchImpl,
+    spawnImpl,
+  })
+  assert.equal(loginWindow.persistentProfile, false)
+  loginWindow.stop()
+  await new Promise((resolveStop) => setTimeout(resolveStop, 100))
+  if (process.platform === "win32") {
+    assert.ok(spawnCalls.some((spawnCall) => String(spawnCall.executablePath).includes("taskkill")), "fresh 分支仍用 taskkill")
+  } else {
+    assert.equal(killCalls, 1, "fresh 分支仍用 kill")
+  }
+  if (process.platform === "win32") {
+    assert.ok(fileSystem.existsSync(profileDirectory), "进程还没 exit 不许删目录")
+    assert.equal(typeof exitHandler, "function")
+    exitHandler()
+  }
+  const removalDeadline = Date.now() + 4000
+  while (fileSystem.existsSync(profileDirectory) && Date.now() < removalDeadline) {
+    await new Promise((resolvePoll) => setTimeout(resolvePoll, 100))
+  }
+  assert.equal(fileSystem.existsSync(profileDirectory), false, "exit 后要删掉 fresh profile")
 })

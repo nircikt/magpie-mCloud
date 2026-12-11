@@ -31,10 +31,12 @@ function createFakeWindow({ fillResults = ["filled", "filled"], panels = [], cap
     async failedHosts() {
       return failedHosts
     },
-    async waitForCredential({ timeoutMs, verify }) {
+    async waitForCredential({ timeoutMs, verify, signal }) {
       calls.waits += 1
       calls.lastTimeoutMs = timeoutMs
       calls.lastVerify = verify
+      calls.lastSignal = signal
+      if (signal?.aborted) return { ok: false, reason: "登录已取消" }
       return captured || { ok: false, reason: "还没拿到令牌" }
     },
     stop() {
@@ -176,4 +178,132 @@ test("面板描述：三种状态各自说得清", () => {
   assert.equal(describePanel(null), "登录页还没出来")
   assert.match(describePanel({ phoneInputs: 1, codeInputs: 0, loginButton: 0, resendButton: 0, captchaNodes: 0 }), /手机号/)
   assert.match(describePanel({ phoneInputs: 1, codeInputs: 1, loginButton: 1, resendButton: 0, captchaNodes: 0 }), /验证码/)
+})
+
+test("短信登录：countdown 出现立即确认发送，不再空等", async () => {
+  let waitCalls = 0
+  const { fakeWindow } = createFakeWindow({
+    panels: [{ phoneInputs: 1, codeInputs: 1, sendButton: 0, resendButton: 0, countdown: 1, loginButton: 1, captchaNodes: 0 }],
+  })
+  const method = createSmsLoginMethod({
+    openWindow: async () => fakeWindow,
+    findBrowserExecutable: () => "chrome",
+    wait: async () => {
+      waitCalls += 1
+    },
+  })
+  await method.ask({})
+  const codePrompt = await method.ask({ mobile: PHONE })
+  assert.equal(codePrompt.key, "sms_code")
+  assert.match(codePrompt.message, /验证码已发出/)
+  assert.equal(waitCalls, 0, "倒计时一出现就返回，不许再等 6~20 秒")
+})
+
+test("短信登录：resendButton 出现立即确认发送，不再空等", async () => {
+  let waitCalls = 0
+  const { fakeWindow } = createFakeWindow({
+    panels: [{ phoneInputs: 1, codeInputs: 1, sendButton: 0, resendButton: 1, countdown: 0, loginButton: 1, captchaNodes: 0 }],
+  })
+  const method = createSmsLoginMethod({
+    openWindow: async () => fakeWindow,
+    findBrowserExecutable: () => "chrome",
+    wait: async () => {
+      waitCalls += 1
+    },
+  })
+  await method.ask({})
+  const codePrompt = await method.ask({ mobile: PHONE })
+  assert.match(codePrompt.message, /验证码已发出/)
+  assert.equal(waitCalls, 0)
+})
+
+test("短信登录：倒计时未结束时输 0 → 节流提示，不再点发送", async () => {
+  const { fakeWindow, calls } = createFakeWindow({
+    panels: [
+      { phoneInputs: 1, codeInputs: 1, sendButton: 0, resendButton: 1, countdown: 0, loginButton: 1, captchaNodes: 0 },
+      { phoneInputs: 1, codeInputs: 1, sendButton: 0, resendButton: 0, countdown: 1, loginButton: 1, captchaNodes: 0 },
+    ],
+  })
+  fakeWindow.evaluate = async () => "58 秒"
+  const method = createSmsLoginMethod({ openWindow: async () => fakeWindow, findBrowserExecutable: () => "chrome" })
+  await method.ask({})
+  await method.ask({ mobile: PHONE })
+  const throttlePrompt = await method.ask({ sms_code: "0" })
+  assert.equal(throttlePrompt.key, "sms_code")
+  assert.match(throttlePrompt.message, /倒计时/)
+  assert.match(throttlePrompt.message, /58/, "要读页面倒计时文本给出剩余秒数")
+  const sendClicks = calls.clicks.filter((labelText) => labelText === "获取验证码")
+  assert.equal(sendClicks.length, 1, "倒计时没结束不许再点发送")
+})
+
+test("短信登录：MCLOUD_DISABLE_CDP=1 → ask 与 authorize 都拦下，0 次开窗", async () => {
+  const savedDisableFlag = process.env.MCLOUD_DISABLE_CDP
+  process.env.MCLOUD_DISABLE_CDP = "1"
+  let openCount = 0
+  try {
+    const method = createSmsLoginMethod({
+      openWindow: async () => {
+        openCount += 1
+        return createFakeWindow().fakeWindow
+      },
+      findBrowserExecutable: () => "chrome",
+    })
+    await assert.rejects(() => method.ask({}), /MCLOUD_DISABLE_CDP/)
+    const failureRecord = await method.authorize({})
+    assert.equal(failureRecord.type, "failed")
+    assert.match(failureRecord.error, /MCLOUD_DISABLE_CDP/)
+    assert.equal(openCount, 0)
+  } finally {
+    if (savedDisableFlag === undefined) delete process.env.MCLOUD_DISABLE_CDP
+    else process.env.MCLOUD_DISABLE_CDP = savedDisableFlag
+  }
+})
+
+test("短信登录：宿主传 signal → 透传给 waitForCredential，取消后带原因回到验证码步", async () => {
+  const { fakeWindow, calls } = createFakeWindow()
+  const method = createSmsLoginMethod({ openWindow: async () => fakeWindow, findBrowserExecutable: () => "chrome" })
+  await method.ask({})
+  await method.ask({ mobile: PHONE })
+  const abortController = new AbortController()
+  abortController.abort()
+  const retryPrompt = await method.ask({ sms_code: "123456" }, { signal: abortController.signal })
+  assert.equal(calls.lastSignal, abortController.signal, "signal 必须透传")
+  assert.equal(retryPrompt.key, "sms_code")
+  assert.match(retryPrompt.message, /登录已取消/)
+})
+
+test("短信登录：不传 signal 时保持原行为", async () => {
+  const captured = { ok: true, account: PHONE, token: "k".repeat(32), authorization: BASIC_TOKEN, userId: "user-9" }
+  const { fakeWindow, calls } = createFakeWindow({ captured })
+  const method = createSmsLoginMethod({
+    openWindow: async () => fakeWindow,
+    findBrowserExecutable: () => "chrome",
+    verifyCredential: async () => ({ ok: true, userId: "user-9" }),
+  })
+  await method.ask({})
+  await method.ask({ mobile: PHONE })
+  const finishedPrompt = await method.ask({ sms_code: "123456" })
+  assert.equal(finishedPrompt, null)
+  assert.equal(calls.lastSignal, undefined)
+})
+
+test("短信登录：并发第二条登录接管而不是共用第一条的窗口", async () => {
+  const first = createFakeWindow()
+  const second = createFakeWindow()
+  const windows = [first.fakeWindow, second.fakeWindow]
+  const method = createSmsLoginMethod({
+    openWindow: async () => windows.shift(),
+    findBrowserExecutable: () => "chrome",
+  })
+  const firstPrompt = await method.ask({})
+  assert.equal(firstPrompt.key, "mobile")
+  await method.ask({ mobile: PHONE })
+  const takeoverPrompt = await method.ask({})
+  assert.equal(takeoverPrompt.key, "mobile", "新登录要从手机号重新开始")
+  assert.equal(first.calls.stops, 1, "旧窗口必须被关掉")
+  assert.equal(second.calls.stops, 0)
+  const codePrompt = await method.ask({ mobile: PHONE })
+  assert.equal(codePrompt.key, "sms_code")
+  assert.equal(second.calls.fills.length, 1, "填表发生在第二个窗口")
+  assert.equal(first.calls.fills.length, 1)
 })

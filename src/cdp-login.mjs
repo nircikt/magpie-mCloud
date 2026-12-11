@@ -228,7 +228,6 @@ export function loginProfilePath({ env = process.env, platformName = process.pla
 export function launchArgs({ port, profile, url = LOGIN_PAGE, proxyServer = "" }) {
   const launchArguments = [
     `--remote-debugging-port=${port}`,
-    "--remote-allow-origins=*",
     `--user-data-dir=${profile}`,
     "--no-first-run",
     "--no-default-browser-check",
@@ -307,6 +306,9 @@ function connect(url, onEvent) {
             websocketClient.close()
           } catch {}
         },
+        onClose: (closeHandler) => {
+          websocketClient.addEventListener("close", () => closeHandler())
+        },
       })
     })
     websocketClient.addEventListener("error", () => {
@@ -351,20 +353,20 @@ async function readDevToolsEndpoint(profile, hasBrowserExited) {
   }
 }
 
-async function liveEndpointOf(profile) {
+async function liveEndpointOf(profile, fetchImpl) {
   try {
     const endpoint = parseDevToolsActivePort(fileSystem.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8"))
     if (!endpoint) return null
-    const versionResponse = await fetch(`http://127.0.0.1:${endpoint.debugPort}/json/version`, { signal: AbortSignal.timeout(1500) })
+    const versionResponse = await fetchImpl(`http://127.0.0.1:${endpoint.debugPort}/json/version`, { signal: AbortSignal.timeout(1500) })
     return versionResponse.ok ? endpoint : null
   } catch {
     return null
   }
 }
 
-async function listPageTargets(port) {
+async function listPageTargets(port, fetchImpl) {
   try {
-    const targetListResponse = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) })
+    const targetListResponse = await fetchImpl(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(3000) })
     return await targetListResponse.json()
   } catch {
     return []
@@ -453,13 +455,21 @@ export function noticeScript(noticeText) {
 })()`
 }
 
-export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, proxyServer, profilePath } = {}) {
+export async function startLoginWindow({
+  url = LOGIN_PAGE,
+  env = process.env,
+  proxyServer,
+  profilePath,
+  connectImpl = connect,
+  fetchImpl = (...fetchArguments) => globalThis.fetch(...fetchArguments),
+  spawnImpl = null,
+} = {}) {
   const browserExecutable = findBrowser(env)
   if (!browserExecutable) throw new Error("没找到 Chrome/Edge：装一个，或用 MCLOUD_BROWSER_EXE 指定路径")
   const resolvedProxyServer = proxyServer === undefined ? loginProxyServer(env) : proxyServer
   const profile = profilePath || loginProfilePath({ env })
   const keepProfile = String(env.MCLOUD_LOGIN_PROFILE || "").trim() !== "fresh"
-  const existingEndpoint = await liveEndpointOf(profile)
+  const existingEndpoint = await liveEndpointOf(profile, fetchImpl)
   if (!existingEndpoint) {
     try {
       fileSystem.rmSync(path.join(profile, "DevToolsActivePort"), { force: true })
@@ -467,7 +477,7 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
   }
   let spawnFunction
   try {
-    spawnFunction = await getSpawnFunction()
+    spawnFunction = spawnImpl || (await getSpawnFunction())
   } catch {
     if (!keepProfile) fileSystem.rmSync(profile, { recursive: true, force: true })
     throw new Error("当前运行环境不提供子进程能力，无法启动登录窗口。请检查系统设置后重试")
@@ -486,6 +496,7 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
     }
   }
   let browserExited = false
+  let browserLevelClient = null
   browserProcess?.on("exit", () => {
     browserExited = true
   })
@@ -493,28 +504,54 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
     browserExited = true
   })
 
-  const stopWindow = () => {
+  const removeFreshProfileOnce = () => {
     try {
-      if (process.platform === "win32" && browserProcess?.pid) {
-        spawnFunction("taskkill", ["/PID", String(browserProcess.pid), "/T", "/F"], { stdio: "ignore" })
-      } else if (browserProcess) {
-        browserProcess.kill("SIGKILL")
-      }
-    } catch {}
-    setTimeout(() => {
-      if (keepProfile) return
+      fileSystem.rmSync(profile, { recursive: true, force: true })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  const cleanupFreshProfile = async () => {
+    if (keepProfile) return
+    const cleanupDeadline = Date.now() + 8000
+    while (browserProcess && !browserExited && Date.now() < cleanupDeadline) await sleep(200)
+    if (removeFreshProfileOnce()) return
+    await sleep(500)
+    removeFreshProfileOnce()
+  }
+
+  const stopWindow = () => {
+    if (browserProcess) {
       try {
-        fileSystem.rmSync(profile, { recursive: true, force: true })
+        if (process.platform === "win32" && browserProcess.pid) {
+          spawnFunction("taskkill", ["/PID", String(browserProcess.pid), "/T", "/F"], { stdio: "ignore" })
+        } else {
+          browserProcess.kill("SIGKILL")
+        }
       } catch {}
-    }, 1500)
+    } else if (browserLevelClient) {
+      const closingClient = browserLevelClient
+      Promise.resolve(closingClient.call("Browser.close", {}))
+        .catch(() => {})
+        .then(() => {
+          try {
+            closingClient.close()
+          } catch {}
+        })
+    }
+    cleanupFreshProfile().catch(() => {})
   }
 
   let debugPort
-  let browserLevelClient
   try {
     const debuggerEndpoint = existingEndpoint || (await readDevToolsEndpoint(profile, () => browserExited))
     debugPort = debuggerEndpoint.debugPort
-    browserLevelClient = await connect(`ws://127.0.0.1:${debugPort}${debuggerEndpoint.websocketPath}`)
+    browserLevelClient = await connectImpl(`ws://127.0.0.1:${debugPort}${debuggerEndpoint.websocketPath}`)
+    browserLevelClient.onClose?.(() => {
+      browserExited = true
+    })
   } catch (startupError) {
     stopWindow()
     throw startupError
@@ -546,7 +583,7 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
   }
 
   const ensurePageClient = async () => {
-    const targetList = await listPageTargets(debugPort)
+    const targetList = await listPageTargets(debugPort, fetchImpl)
     if (pageLevelClient) {
       const attachedTarget = (targetList || []).find((targetEntry) => targetEntry.id === attachedTargetId)
       if (!shouldReplacePageTarget(attachedTarget?.url || "", targetList)) return pageLevelClient
@@ -557,7 +594,7 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
     const loginTarget = pickLoginPageTarget(targetList)
     if (!loginTarget?.webSocketDebuggerUrl) return null
     try {
-      const nextPageClient = await connect(loginTarget.webSocketDebuggerUrl, recordPageEvent)
+      const nextPageClient = await connectImpl(loginTarget.webSocketDebuggerUrl, recordPageEvent)
       await nextPageClient.call("Runtime.enable")
       await nextPageClient.call("Network.enable")
       pageLevelClient = nextPageClient
@@ -686,7 +723,7 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
 
     closeConnection: closedCredentialClient,
 
-    async waitForCredential({ timeoutMs = 300_000, intervalMs = 1500, verify, onProgress, acceptUnverified = true } = {}) {
+    async waitForCredential({ timeoutMs = 300_000, intervalMs = 1500, verify, onProgress, acceptUnverified = true, signal } = {}) {
       const deadline = Date.now() + timeoutMs
       const rejectedCandidateKeys = new Set()
       let lastFailureReason = "还没读到登录态"
@@ -695,6 +732,10 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
       let progressRound = 0
       let emptyProbeRounds = 0
       for (;;) {
+        if (signal?.aborted) {
+          closedCredentialClient()
+          return { ok: false, reason: "登录已取消" }
+        }
         progressRound += 1
         const pageState = await readPageState()
         if (!pageState) {
@@ -761,15 +802,23 @@ export async function startLoginWindow({ url = LOGIN_PAGE, env = process.env, pr
         if (typeof onProgress === "function") {
           await onProgress({ round: progressRound, candidateCount: candidates.length, reason: lastFailureReason, pageState })
         }
+        if (!browserProcess && !browserExited) {
+          const endpointStillAlive = await liveEndpointOf(profile, fetchImpl)
+          if (!endpointStillAlive) browserExited = true
+        }
         if (browserExited) {
           closedCredentialClient()
           return { ok: false, reason: `登录窗口被关闭了，登录没完成（最后一次校验结果：${lastFailureReason}）` }
         }
         if (Date.now() > deadline) {
-          if (acceptUnverified && (lastDirectCandidate || observedCredential)) {
-            const acceptedCredentialEntry = observedCredential
+          const observedFallbackEntry =
+            observedCredential && !rejectedCandidateKeys.has(observedCredential.authorization)
               ? { ...observedCredential, key: observedCredential.authorization, kind: "observed" }
-              : lastDirectCandidate
+              : null
+          const directFallbackEntry =
+            lastDirectCandidate && !rejectedCandidateKeys.has(lastDirectCandidate.key) ? lastDirectCandidate : null
+          const acceptedCredentialEntry = acceptUnverified ? observedFallbackEntry || directFallbackEntry : null
+          if (acceptedCredentialEntry) {
             const acceptedCredential = {
               ok: true,
               unverified: true,

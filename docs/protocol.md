@@ -63,7 +63,7 @@ MClaw 帧用 `params.agentType:"mclaw"` 区分。该帧还带 `params.agentId`�
 
 请求体没有模型字段。模型是账号级设置。改模型必须另调 `POST /api/outer/assistant/chat/config`。该请求的字段是 `{userId, sourceChannel, modelType}`。13.4.1 版的 App 已改用 `/api/adapter/assistant/agent/config/set`。
 
-`dialogue` 装整段对话。插件先量完整历史长度。短对话用 14,000 字符预算。长对话自动扩到 30,000 字符上限。上游报 `10030301` 时，插件把预算减半再试。2026-12-11 实测：20,000 字符历史仍能把最早消息里的数字答对，`usage.prompt_tokens=20098`。`sessionId` 留空。插件每轮发送完整 dialogue。上游也支持同 `sessionId` 只发新问题；本插件不依赖这条路径。
+`dialogue` 装整段对话。插件先量完整历史长度。短对话用 14,000 字符预算。长对话自动扩到 40,000 字符上限。上游报 `10030301` 时，插件把预算减半再试。2026-12-11 实测上限：32,000 / 36,000 / 40,000 字符的单轮 dialogue 都被接受且能答对最早消息里的数字；44,000 / 90,000 / 150,000 字符回 `10030301`。37,439 字符 dialogue 加 4,005 字符 prompt 也被接受，说明上限主要作用于 dialogue。超出上限的前缀不再静默丢弃：插件先用一次上游调用把被裁前缀压缩成要点摘要（按 token + 前缀 sha256 缓存，失败负缓存 30 秒），把摘要块放在本轮 dialogue 开头；摘要拿不到时放显式省略提示，要求模型如实承认前文缺失。`sessionId` 留空。插件每轮发送完整 dialogue。上游同 `sessionId` 的服务端记忆窗口很小：2026-12-11 实测第一轮记下的数字，隔 10 轮约 10,400 字符的填充对话后再问即答「无法确定」，因此本插件不依赖 sessionId 续问，靠完整 dialogue + 前缀摘要保上下文。
 
 ## 三、响应
 
@@ -233,13 +233,13 @@ App 内嵌的 AI 前端 `ai-helper` 用 localStorage 的 `login_tokenInfo`。该
 | 工具调用，模拟后转标准 `tool_calls` | 已实现，有测试 |
 | 模型清单，账号白名单加能力位 | 已实现 |
 | 额度卡片 | 已实现 |
-| 图片和文档附件 | 已实现，真机未实测 |
+| 图片和文档附件 | 已实现，2026-11-29 真机实测通过 |
 | MClaw 智能体 | 不做 |
 | 网页版里使用 | 不支持 |
 
 额度卡片读不到数据时，只报令牌有效期。
 
-图片和文档附件已实现三步上传，再转成 `attachment`。假上游全覆盖，真机未实测。
+图片和文档附件已实现三步上传，再转成 `attachment`。假上游全覆盖；2026-11-29 真机实测 31 KB 截图、667 字节 PDF、948 字节 DOCX 均能读出正文。
 
 本插件不做 MClaw 智能体。原因有三点：MClaw 是订阅制。MClaw 用 WebSocket 智能体协议。工具全部在服务端。
 
@@ -257,6 +257,7 @@ App 内嵌的 AI 前端 `ai-helper` 用 localStorage 的 `login_tokenInfo`。该
 | `MCLOUD_PERSONAL_BASE` | `https://personal-kd-njs.yun.139.com` | 个人云盘，用于附件上传 |
 | `MCLOUD_HEAD_TIMEOUT_MS` | `30000` | 上游响应头超时。超时回 504 |
 | `MCLOUD_BODY_IDLE_MS` | `60000` | 正文空闲超时。只有真实 `data:` 帧续期，心跳不续期 |
+| `MCLOUD_UPLOAD_TIMEOUT_MS` | `60000` | 附件外链下载与分片 PUT 的超时。超时回 504 |
 | `MCLOUD_THINKING` | `0` | 深度思考默认关。设 `1` 打开 |
 | `MCLOUD_WEB_SEARCH` | `0` | 联网搜索默认关。设 `1` 打开 |
 
