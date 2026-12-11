@@ -28,11 +28,11 @@ const FALLBACK_MODELS = [
   { id: "jiutian", name: "九天大模型" },
 ]
 
-export function modelEntry({ id, name, apiId, supportsThinking = true }) {
+export function modelEntry({ id: modelId, name, apiId, supportsThinking = true }) {
   return {
-    id,
-    name: name || id,
-    api: { id: apiId || id, url: AI_BASE, npm: SDK_PACKAGE },
+    id: modelId,
+    name: name || modelId,
+    api: { id: apiId || modelId, url: AI_BASE, npm: SDK_PACKAGE },
     status: "active",
     free: false,
     toolcall: true,

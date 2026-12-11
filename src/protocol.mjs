@@ -128,7 +128,7 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
       throw idleError()
     }
     let idleTimer
-    const idlePromise = new Promise((_, reject) => {
+    const idlePromise = new Promise((unusedResolve, reject) => {
       idleTimer = setTimeout(() => reject(idleError()), remainingTime)
     })
     let readResult

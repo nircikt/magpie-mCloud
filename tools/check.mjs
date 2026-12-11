@@ -12,6 +12,60 @@ const LINE_COMMENT_MARK = "/" + "/"
 const BLOCK_COMMENT_OPEN = "/" + "*"
 const BLOCK_COMMENT_CLOSE = "*" + "/"
 
+const REGEX_PRECEDING_CHARS = "=(:,[!&|?{};+-*%~^<>"
+const REGEX_PRECEDING_KEYWORDS = /\b(?:return|case|typeof|instanceof|in|of|new|delete|void|do|else|yield|await)$/
+
+function maskLiterals(sourceLine) {
+  let masked = ""
+  let cursor = 0
+  while (cursor < sourceLine.length) {
+    const currentChar = sourceLine[cursor]
+    if (currentChar === "'" || currentChar === '"' || currentChar === "`") {
+      const quoteChar = currentChar
+      cursor++
+      while (cursor < sourceLine.length && sourceLine[cursor] !== quoteChar) {
+        if (sourceLine[cursor] === "\\") cursor++
+        cursor++
+      }
+      cursor++
+      masked += " "
+      continue
+    }
+    if (currentChar === "/") {
+      const precedingText = masked.trimEnd()
+      const precedingChar = precedingText.slice(-1)
+      const regexAllowed =
+        precedingChar === "" ||
+        REGEX_PRECEDING_CHARS.includes(precedingChar) ||
+        REGEX_PRECEDING_KEYWORDS.test(precedingText)
+      if (regexAllowed) {
+        cursor++
+        let insideCharacterClass = false
+        while (cursor < sourceLine.length) {
+          const regexChar = sourceLine[cursor]
+          if (regexChar === "\\") {
+            cursor += 2
+            continue
+          }
+          if (regexChar === "[") insideCharacterClass = true
+          else if (regexChar === "]") insideCharacterClass = false
+          else if (regexChar === "/" && !insideCharacterClass) {
+            cursor++
+            break
+          }
+          cursor++
+        }
+        while (cursor < sourceLine.length && /[a-z]/i.test(sourceLine[cursor])) cursor++
+        masked += " "
+        continue
+      }
+    }
+    masked += currentChar
+    cursor++
+  }
+  return masked
+}
+
 let failureCount = 0
 const checkPassed = (title) => console.log(`✓ ${title}`)
 const checkFailed = (title) => {
@@ -53,7 +107,7 @@ const sourceModuleFiles = fileSystem
     for (const codeReference of sourceText.matchAll(/CODES\.(\w+)/g)) {
       if (!(codeReference[1] in CODES)) codeOffences.push(`${sourceFilePath}: CODES.${codeReference[1]}`)
     }
-    for (const literalCode of sourceText.matchAll(/code:\s*["']([a-z_]+)["']/g)) {
+    for (const literalCode of sourceText.matchAll(/code:\s*["']([a-z_-]+)["']/g)) {
       if (!errorCodeVocabulary.has(literalCode[1])) codeOffences.push(`${sourceFilePath}: code "${literalCode[1]}"`)
     }
   }
@@ -88,7 +142,7 @@ const sourceModuleFiles = fileSystem
   const credentialOffences = []
   for (const scannedFilePath of scannedFilePaths) {
     const scannedText = readRepositoryFile(scannedFilePath)
-    if (/Basic\s+[A-Za-z0-9+/]{40,}/.test(scannedText)) credentialOffences.push(`${scannedFilePath}: 看起来写进了真实令牌`)
+    if (/Basic\s+[A-Za-z0-9+/]{40,}/i.test(scannedText)) credentialOffences.push(`${scannedFilePath}: 看起来写进了真实令牌`)
     if (/eyJ[A-Za-z0-9_-]{20,}\./.test(scannedText)) credentialOffences.push(`${scannedFilePath}: 看起来写进了 JWT`)
     const phoneNormalizedText = scannedText.replace(/(\+?86)(1[3-9]\d{9})/g, "$2")
     for (const phoneMatch of phoneNormalizedText.matchAll(/(?<!\d)1[3-9]\d{9}(?!\d)/g)) {
@@ -130,13 +184,16 @@ const sourceModuleFiles = fileSystem
 }
 
 {
-  const entryModuleText = readRepositoryFile("index.mjs")
-  const foundForbiddenTokens = ["http.createServer", "server.listen", "writeFileSync"].filter((forbiddenToken) =>
-    entryModuleText.includes(forbiddenToken),
-  )
-  if (foundForbiddenTokens.length) {
-    foundForbiddenTokens.forEach((forbiddenToken) => checkFailed(`index.mjs 的代码里出现了 ${forbiddenToken}`))
-  } else checkPassed("插件不监听端口、不写文件")
+  const forbiddenTokens = ["http.createServer", "server.listen", "writeFileSync"]
+  const portFileOffences = []
+  for (const guardedFilePath of ["index.mjs", ...sourceModuleFiles]) {
+    const guardedText = readRepositoryFile(guardedFilePath)
+    for (const forbiddenToken of forbiddenTokens) {
+      if (guardedText.includes(forbiddenToken)) portFileOffences.push(`${guardedFilePath}: 代码里出现了 ${forbiddenToken}`)
+    }
+  }
+  if (portFileOffences.length) portFileOffences.forEach(checkFailed)
+  else checkPassed("插件不监听端口、不写文件")
 }
 
 {
@@ -165,11 +222,9 @@ const sourceModuleFiles = fileSystem
         commentOffences.push(`${codeFilePath}:${lineNumber} 有注释行`)
         continue
       }
-      const strippedLine = sourceLine
-        .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:[\\/]{2}/g, "")
-        .replace(/\\\//g, "")
-      if (strippedLine.includes(LINE_COMMENT_MARK)) commentOffences.push(`${codeFilePath}:${lineNumber} 行尾有行注释`)
-      if (strippedLine.includes(BLOCK_COMMENT_OPEN) || strippedLine.includes(BLOCK_COMMENT_CLOSE)) {
+      const maskedLine = maskLiterals(sourceLine)
+      if (maskedLine.includes(LINE_COMMENT_MARK)) commentOffences.push(`${codeFilePath}:${lineNumber} 行尾有行注释`)
+      if (maskedLine.includes(BLOCK_COMMENT_OPEN) || maskedLine.includes(BLOCK_COMMENT_CLOSE)) {
         commentOffences.push(`${codeFilePath}:${lineNumber} 有块注释标记`)
       }
     }
@@ -179,20 +234,34 @@ const sourceModuleFiles = fileSystem
 }
 
 {
-  const shortNamePatterns = [
+  const declarationNamePatterns = [
     /\b(?:const|let|var|function|class)\s+([A-Za-z_$][A-Za-z0-9_$]?)\b/g,
-    /\bfunction\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]?)\s*[,)]/g,
-    /\(\s*([A-Za-z_$][A-Za-z0-9_$]?)\s*\)\s*=>/g,
     /\bcatch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]?)\s*\)/g,
   ]
+  const bindingListPatterns = [
+    /\(([^()]*)\)\s*=>/g,
+    /\bfunction\s*[A-Za-z0-9_$]*\s*\(([^()]*)\)/g,
+    /\b(?:const|let|var)\s*\{([^}]*)\}\s*=/g,
+    /\b(?:const|let|var)\s*\[([^\]]*)\]\s*=/g,
+  ]
+  const identifierPattern = /[A-Za-z_$][A-Za-z0-9_$]*/g
   const scannedPaths = ["index.mjs", ...sourceModuleFiles]
   const shortNameOffences = []
   for (const sourceFilePath of scannedPaths) {
     for (const [lineIndex, sourceLine] of readRepositoryFile(sourceFilePath).split("\n").entries()) {
-      for (const shortNamePattern of shortNamePatterns) {
-        shortNamePattern.lastIndex = 0
-        for (const nameMatch of sourceLine.matchAll(shortNamePattern)) {
+      for (const declarationPattern of declarationNamePatterns) {
+        for (const nameMatch of sourceLine.matchAll(declarationPattern)) {
           shortNameOffences.push(`${sourceFilePath}:${lineIndex + 1} 用了过短的名称 "${nameMatch[1]}"`)
+        }
+      }
+      for (const bindingListPattern of bindingListPatterns) {
+        for (const listMatch of sourceLine.matchAll(bindingListPattern)) {
+          const bindingText = maskLiterals(listMatch[1]).replace(/[A-Za-z_$][A-Za-z0-9_$]*\s*:/g, "")
+          for (const identifierMatch of bindingText.matchAll(identifierPattern)) {
+            if (identifierMatch[0].length <= 2) {
+              shortNameOffences.push(`${sourceFilePath}:${lineIndex + 1} 用了过短的名称 "${identifierMatch[0]}"`)
+            }
+          }
         }
       }
     }

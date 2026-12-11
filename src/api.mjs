@@ -59,7 +59,7 @@ export class UpstreamError extends Error {
 export async function postJson(url, { authorization, body, version = "v2", fetchImpl = resolveFetch(), signal } = {}) {
   const timeoutController = new AbortController()
   let rejectTimeout
-  const timeoutPromise = new Promise((_, reject) => {
+  const timeoutPromise = new Promise((unusedResolve, reject) => {
     rejectTimeout = reject
   })
   const timeoutHandle = setTimeout(() => {
@@ -225,7 +225,7 @@ export async function postChat({
   const headBudgetMs = chatHeadTimeoutMs({ thinking })
   let headTimer
   let headTimedOut = false
-  const headTimeout = new Promise((_, reject) => {
+  const headTimeout = new Promise((unusedResolve, reject) => {
     headTimer = setTimeout(() => {
       headTimedOut = true
       headController.abort()

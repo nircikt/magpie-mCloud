@@ -5,11 +5,18 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 const REPOSITORY_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..")
 const { ICON: iconDataUri } = await import(pathToFileURL(path.join(REPOSITORY_ROOT, "src", "icon.mjs")).href)
 
+const manifestPath = path.join(REPOSITORY_ROOT, "package.json")
+let manifestVersion = "0.4.8"
+try {
+  const existingManifest = JSON.parse(fileSystem.readFileSync(manifestPath, "utf8"))
+  if (typeof existingManifest.version === "string" && existingManifest.version.trim()) manifestVersion = existingManifest.version.trim()
+} catch {}
+
 const packageManifest = {
   name: "magpie-mCloud",
-  version: "0.4.3",
+  version: manifestVersion,
   description:
-    "magpie provider for 中国移动云盘「灵犀」AI：手机号+短信、浏览器、粘贴令牌三条登录路；流式对话、深度思考/联网开关、工具调用（提示词约定 + 标准 tool_calls）。",
+    "magpie provider for 中国移动云盘「灵犀」AI：浏览器、App 扫码、手机号+短信、粘贴令牌四条登录路；流式对话、深度思考/联网开关、工具调用（提示词约定 + 标准 tool_calls）。",
   type: "module",
   main: "./index.mjs",
   exports: "./index.mjs",

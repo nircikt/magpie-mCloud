@@ -1,3 +1,15 @@
+## 0.4.8 — 2026-12-11
+
+第十八轮全面自检：两路独立只读审计（登录链路 cdp-login/page-probe/sms/qr 与第十七轮新凭据解析器的集成；api.mjs HTTP 层 + index 装配 + 交付工具）。登录路 66 项探针、api 路 53 项探针全过，运行时零确认 bug；新解析器经 200 令牌 × 11 粘贴形态共 2200 次模糊测试零误拒/零截断/零污染，与 page-probe 全部候选形态集成无误。确认 5 个交付工具 bug，全部修复。新增 9 条回归测试（audit18），全套 383 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。
+
+- **gen-package 不再静默降级发布版本**。`tools/gen-package.mjs` 把 version 硬编码 0.4.3、description 停在「三条登录路」（实际四条：浏览器、App 扫码、手机号+短信、粘贴令牌）。AGENTS.md 把 `node tools/gen-package.mjs` 列为常规命令，跑一次即把已发布版本降回 0.4.3、破坏 tag/manifest 对齐。修复：gen-package 读取现有 package.json 的 version 并保留（缺失才回退常量），description 改「四条登录路」。本轮实测：置 9.9.9 后跑 gen-package 版本保持 9.9.9；置 0.4.8 后跑保持 0.4.8。
+- **端口/文件门不再只扫 index.mjs**。`tools/check.mjs` 的 writeFileSync/createServer/server.listen 检查只读入口模块，src 里写文件/开端口漏判。修复：扫描集合改 `["index.mjs", ...sourceModuleFiles]`。
+- **命名门补多参箭头与解构短名**。旧四条正则漏 `(a, b) =>` 与 `({ q }) =>`。修复：新增绑定列表扫描（箭头参数表、function 参数表、const/let/var 对象与数组解构），逐标识符判 ≤2 字符；先掩掉字符串/正则/模板字面量再提取（避免把默认值 `"v1"` 当短名），并剥离解构重命名的属性键 `id:`（键不是绑定名，`{ id: modelId }` 只判 modelId）。据此把仓库内被旧门漏掉的短名补齐：`modelEntry` 解构绑定 `id`→`modelId`（输出对象的 `id` 键不变），三处 `new Promise((_, reject))` 的占位 `_`→`unusedResolve`。
+- **注释门不再误判含转义双斜杠的正则字面量**。旧逻辑剥协议串再剥 `\/`，把 `/\/\//` 剥成裸 `//` 误报行注释。修复：新增 maskLiterals 按字符状态机掩掉字符串/模板/正则字面量（正则起始按前导有效字符与关键字判定，区分除号），再检测注释标记；整行注释仍先按原样判。`/\/\//` 与 `upload.mjs` 的 `/^https?:\/\//i` 不再误报，真实行尾注释仍抓住。
+- **令牌门补大小写、错误码门补连字符**。令牌正则加 `i`（抓小写 `basic <40+ base64>`）；错误码字面量字符类 `[a-z_]`→`[a-z_-]`（抓 `code: "upstream-timeout"` 这类不在词表的连字符码）。
+
+审计另核对通过（非 bug）：api 五端点 URL/版本头/头集合/body 形状、超时与 abort 真摘监听、重试策略（网络错/500/429 单次、getUser 仅 404/405 换 v2、空流恰 3 次、超限减半 floor 2000）、22 例错误映射与共享 MODEL_REJECTION_TEXT 单源、index 装配（config ??=、free:false、limit{0,0}、retrieve URIError 守卫、getAuth 503/401、usage 窗口/aside、maxConcurrency clamp）、protocol/chat（keepalive 不续期真帧续期、半帧续期、预算保留最新用户问题、cachedModelInputLimit TTL 绕过）；登录路 page-probe 七路配对候选与十种包裹形态在新解析器下条条还原、cdp 代理矩阵/automation flag/failedHosts 去重/Chrome158 launcher 秒退交接/Browser.close、sms/qr 状态机与 172-body 不重放/QR 无 captcha、login-handoff ticket 单调与防泄漏、捕获值经 normalizeCredential 补 padding 后缓存键一致。unverified/观察项（SMS/QR 真机、getAuth 宿主契约、benefit 406 是否恒鉴权失败、心跳帧真实形状、image/pdf 上游自动路由、finish_reason length 映射、SSE 错误收尾不发 usage 帧、AI_BASE import 捕获 vs 调用时读 env 的设计差异、web 前缀/空账号上游是否真发、折行存储值提取器截断而解析器能还原、无 padding 令牌+相邻规范 b64 的已接受罕见权衡、async stop rejection 现有调用方同步不触发）按设计保留。
+
 ## 0.4.7 — 2026-12-11
 
 第十七轮全面自检：两路独立只读审计（protocol/chat/index 流式核心与第十六轮账号队列并发复审、upload/models/usage/credential/login-handoff IO 与目录）。流式核心 73 项探针全过、零确认 bug（含 6 排他任务+随机 abort 压力三轮无死锁/泄漏/双跑）；IO 路确认 3 个凭据解析 bug，全部修复。新增 10 条回归测试（audit17），全套 374 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。
