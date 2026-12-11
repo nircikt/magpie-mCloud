@@ -485,3 +485,49 @@ test("fresh profile：stop 后等进程 exit 再删目录，杀进程行为保�
   }
   assert.equal(fileSystem.existsSync(profileDirectory), false, "exit 后要删掉 fresh profile")
 })
+
+test("Chrome 158 启动进程秒退交接：窗口仍算活着，stop 走 Browser.close 而不是杀空进程", async () => {
+  const profileDirectory = makeLoginProfile({ withEndpoint: false })
+  const fakeCdp = createFakeCdp()
+  const spawnCalls = []
+  const spawnImpl = (executablePath, spawnArguments) => {
+    spawnCalls.push({ executablePath, spawnArguments })
+    if (String(executablePath).includes("taskkill")) return { on() {}, pid: 0 }
+    fileSystem.writeFileSync(path.join(profileDirectory, "DevToolsActivePort"), "9222\n/devtools/browser/fake-browser\n")
+    const handlers = {}
+    setImmediate(() => {
+      if (handlers.exit) handlers.exit(0, null)
+    })
+    return {
+      pid: 4242,
+      on(eventName, handler) {
+        handlers[eventName] = handler
+      },
+      kill() {},
+    }
+  }
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+      spawnImpl,
+    })
+    await new Promise((resolveDetach) => setTimeout(resolveDetach, 30))
+    assert.equal(loginWindow.exited, false, "启动进程退出≠浏览器退出")
+    const captured = await loginWindow.waitForCredential({
+      timeoutMs: 300,
+      intervalMs: 20,
+      verify: async () => ({ ok: false, reason: "探针" }),
+    })
+    assert.equal(captured.ok, false)
+    assert.doesNotMatch(captured.reason, /登录窗口被关闭/, "交接后不许误报窗口已关")
+    loginWindow.stop()
+    await new Promise((resolveStop) => setTimeout(resolveStop, 30))
+    assert.ok(fakeCdp.calls.browserMethods.includes("Browser.close"), "detached 浏览器必须用 CDP 关")
+    assert.ok(!spawnCalls.some((spawnCall) => String(spawnCall.executablePath).includes("taskkill")), "启动进程已死，不该再 taskkill 空树")
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})

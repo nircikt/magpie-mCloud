@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## 0.3.4 — 2026-12-11
+
+补「凭据形状可移除性/续期调度」活体验证时发现的登录窗口真 bug。206 条测试通过，`node tools/check.mjs` 全过。
+
+- **Chrome 158 启动进程秒退交接不再误判窗口已死**。实测 Chrome 158.0.8127.108：spawn 出来的启动进程立即 exit 0，把浏览器交给另一个主进程（DevToolsActivePort 与 `/json/version` 都活着）。旧代码把启动进程 exit 当浏览器退出，三条登录窗口路全报「登录窗口没起来：浏览器进程已退出」。现在启动进程退出只记 `launcherExited`；等端口文件给 4 秒宽限；窗口生死改由浏览器级 ws close 与 `/json/version` 轮询判定。
+- **stop() 对 detached 浏览器发 `Browser.close`**。启动进程已死时 taskkill 杀的是空进程树，窗口会泄漏；现在只要有浏览器级 CDP 连接就先发 `Browser.close`，启动进程还活着才补 taskkill。
+- **fresh profile 清理等 ws close 再删**，删失败再等 3 秒重试一次。
+- 活体验证（0.3.3 形状）：`plugin logout mcloud` 后 plugin-auth.json 记录为 null、网关 404 不再认识 mcloud 模型；重新登录后记录形状不变（type api + key + metadata），见 KNOWN_ISSUES BUG #157 更新段。
+
 ## 0.3.3 — 2026-12-11
 
 四次全量自检的修正。205 条测试通过，`node tools/check.mjs` 全过。活体复测：45k 字符历史从「答不出最早消息」变为答对；流式首字与 0.3.2 同刻对照无回归。代码 commit `f79e3db`，文档同步 commit 见 master HEAD；已按 master HEAD 装机，装机后经 magpie 网关复测 41.3k 历史答对、`provider test` ✓、路由零重试。

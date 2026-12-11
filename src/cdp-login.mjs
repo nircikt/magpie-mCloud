@@ -339,15 +339,17 @@ export function shouldReplacePageTarget(attachedUrl, targetList) {
   return !/139\.com/.test(attachedUrl)
 }
 
-async function readDevToolsEndpoint(profile, hasBrowserExited) {
+async function readDevToolsEndpoint(profile, launcherGone) {
   const activePortPath = path.join(profile, "DevToolsActivePort")
   const deadline = Date.now() + 20000
+  let launcherGoneAt = 0
   for (;;) {
-    if (hasBrowserExited()) throw new Error("登录窗口没起来：浏览器进程已退出")
+    if (launcherGone() && !launcherGoneAt) launcherGoneAt = Date.now()
     try {
       const endpoint = parseDevToolsActivePort(fileSystem.readFileSync(activePortPath, "utf8"))
       if (endpoint) return endpoint
     } catch {}
+    if (launcherGoneAt && Date.now() - launcherGoneAt > 4000) throw new Error("登录窗口没起来：浏览器进程已退出")
     if (Date.now() > deadline) throw new Error("浏览器调试端口没起来（可能被安全软件拦了）")
     await sleep(250)
   }
@@ -496,12 +498,13 @@ export async function startLoginWindow({
     }
   }
   let browserExited = false
+  let launcherExited = false
   let browserLevelClient = null
   browserProcess?.on("exit", () => {
-    browserExited = true
+    launcherExited = true
   })
   browserProcess?.on("error", () => {
-    browserExited = true
+    launcherExited = true
   })
 
   const removeFreshProfileOnce = () => {
@@ -516,22 +519,16 @@ export async function startLoginWindow({
   const cleanupFreshProfile = async () => {
     if (keepProfile) return
     const cleanupDeadline = Date.now() + 8000
-    while (browserProcess && !browserExited && Date.now() < cleanupDeadline) await sleep(200)
+    while (!browserExited && !launcherExited && Date.now() < cleanupDeadline) await sleep(200)
     if (removeFreshProfileOnce()) return
+    const retryDeadline = Date.now() + 3000
+    while (!browserExited && Date.now() < retryDeadline) await sleep(200)
     await sleep(500)
     removeFreshProfileOnce()
   }
 
   const stopWindow = () => {
-    if (browserProcess) {
-      try {
-        if (process.platform === "win32" && browserProcess.pid) {
-          spawnFunction("taskkill", ["/PID", String(browserProcess.pid), "/T", "/F"], { stdio: "ignore" })
-        } else {
-          browserProcess.kill("SIGKILL")
-        }
-      } catch {}
-    } else if (browserLevelClient) {
+    if (browserLevelClient) {
       const closingClient = browserLevelClient
       Promise.resolve(closingClient.call("Browser.close", {}))
         .catch(() => {})
@@ -541,12 +538,21 @@ export async function startLoginWindow({
           } catch {}
         })
     }
+    if (browserProcess && !launcherExited) {
+      try {
+        if (process.platform === "win32" && browserProcess.pid) {
+          spawnFunction("taskkill", ["/PID", String(browserProcess.pid), "/T", "/F"], { stdio: "ignore" })
+        } else {
+          browserProcess.kill("SIGKILL")
+        }
+      } catch {}
+    }
     cleanupFreshProfile().catch(() => {})
   }
 
   let debugPort
   try {
-    const debuggerEndpoint = existingEndpoint || (await readDevToolsEndpoint(profile, () => browserExited))
+    const debuggerEndpoint = existingEndpoint || (await readDevToolsEndpoint(profile, () => launcherExited))
     debugPort = debuggerEndpoint.debugPort
     browserLevelClient = await connectImpl(`ws://127.0.0.1:${debugPort}${debuggerEndpoint.websocketPath}`)
     browserLevelClient.onClose?.(() => {
@@ -802,7 +808,7 @@ export async function startLoginWindow({
         if (typeof onProgress === "function") {
           await onProgress({ round: progressRound, candidateCount: candidates.length, reason: lastFailureReason, pageState })
         }
-        if (!browserProcess && !browserExited) {
+        if (!browserExited && (launcherExited || !browserProcess)) {
           const endpointStillAlive = await liveEndpointOf(profile, fetchImpl)
           if (!endpointStillAlive) browserExited = true
         }

@@ -67,3 +67,4 @@ node tools/gen-package.mjs
 - The upstream model is account state. A turn that needs a model switch waits in a per-account queue. A same-model turn also waits while that queue is busy, so a switch cannot retarget it mid-flight.
 - The single-turn dialogue ceiling sits between 40,000 and 44,000 characters (measured 2026-12-11). The budget cap is 40,000. A dropped prefix goes through `src/summary.mjs` first; when the summary fails, send an explicit omission notice instead of silence.
 - The upstream rejects a small or odd PNG with 当前图片格式不支持处理. Map that text to status 400 and code invalid_request.
+- Chrome 158 exits the spawned launcher process at once and hands the browser to another process. Judge window life by the browser-level ws close and `/json/version`, never by the launcher exit. Close a detached window with `Browser.close`.
