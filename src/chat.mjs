@@ -193,7 +193,10 @@ export async function runTurn(opts) {
         }
       }
     }, {
-      isFinishPayload: (framePayload) => frameOf(framePayload).done === true,
+      isFinishPayload: (framePayload) => {
+        const finishFrame = frameOf(framePayload)
+        return finishFrame.done === true || !!finishFrame.error
+      },
       renewsIdle: (framePayload) => !frameOf(framePayload).skip,
     })
 

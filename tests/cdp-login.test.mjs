@@ -60,7 +60,7 @@ test("找浏览器：macOS 从 PATH 找 chromium", () => {
     { PATH: "/opt/homebrew/bin:/usr/local/bin" },
     {
       platform: "darwin",
-      homeDirectory: "/Users/user",
+      homeDirectory: "/home/user",
       fileExists: (candidatePath) => candidatePath === path.join("/opt/homebrew/bin", "chromium"),
     },
   )
@@ -530,4 +530,119 @@ test("Chrome 158 启动进程秒退交接：窗口仍算活着，stop 走 Browse
   } finally {
     fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
   }
+})
+
+test("请求环缓冲：200 条资产请求之后的 getSmsCode 仍能被看见", async () => {
+  const profileDirectory = makeLoginProfile()
+  const fakeCdp = createFakeCdp()
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    await loginWindow.readPanel()
+    for (let assetIndex = 0; assetIndex < 220; assetIndex += 1) {
+      fakeCdp.emitPageEvent({
+        method: "Network.requestWillBeSent",
+        params: { requestId: `asset-${assetIndex}`, request: { url: `https://yun.139.com/static/asset-${assetIndex}.js`, method: "GET" } },
+      })
+    }
+    fakeCdp.emitPageEvent({
+      method: "Network.requestWillBeSent",
+      params: { requestId: "sms-1", request: { url: "https://yun.139.com/user/sms/getSmsCode", method: "POST" } },
+    })
+    assert.equal(loginWindow.smsSendRequested(), true, "满 200 条后必须挤掉最旧的，而不是丢掉新请求")
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("凭据观察：139 主机令牌不会被外站 Basic 覆盖", async () => {
+  const profileDirectory = makeLoginProfile()
+  const mcloudAuthorization = basicAuthorizationOfToken("m".repeat(40))
+  const foreignAuthorization = basicAuthorizationOfToken("f".repeat(40))
+  const fakeCdp = createFakeCdp()
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    await loginWindow.readPanel()
+    let injected = false
+    const verifiedAuthorizations = []
+    const captured = await loginWindow.waitForCredential({
+      timeoutMs: 3000,
+      intervalMs: 20,
+      verify: async (candidateAuthorization) => {
+        verifiedAuthorizations.push(candidateAuthorization)
+        if (candidateAuthorization === mcloudAuthorization) return { ok: true, userId: "u-1", definitive: true }
+        return { ok: false, reason: "外站凭据不认", definitive: true }
+      },
+      onProgress: async () => {
+        if (injected) return
+        injected = true
+        fakeCdp.emitPageEvent({
+          method: "Network.requestWillBeSent",
+          params: {
+            requestId: "m-1",
+            request: { url: "https://yun.139.com/api/outer/assistant/chat/v2/add", method: "POST", headers: { authorization: mcloudAuthorization } },
+          },
+        })
+        fakeCdp.emitPageEvent({
+          method: "Network.requestWillBeSent",
+          params: {
+            requestId: "f-1",
+            request: { url: "https://evil.example.com/api", method: "POST", headers: { authorization: foreignAuthorization } },
+          },
+        })
+      },
+    })
+    assert.equal(captured.ok, true, "139 主机凭据必须能通过校验")
+    assert.equal(captured.authorization, mcloudAuthorization, "外站凭据不许顶掉 139 主机凭据")
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("校验抖动：网络失败不拉黑候选，下一轮重试仍能登录成功", async () => {
+  const profileDirectory = makeLoginProfile()
+  const goodAuthorization = basicAuthorizationOfToken("g".repeat(40))
+  const fakeCdp = createFakeCdp({ pageState: { ls: [["login_tokenInfo", goodAuthorization]] } })
+  try {
+    const loginWindow = await startLoginWindow({
+      env: testEnvironment(profileDirectory),
+      profilePath: profileDirectory,
+      connectImpl: fakeCdp.connectImpl,
+      fetchImpl: fakeCdp.fetchImpl,
+    })
+    let verifyCalls = 0
+    const captured = await loginWindow.waitForCredential({
+      timeoutMs: 400,
+      intervalMs: 20,
+      verify: async () => {
+        verifyCalls += 1
+        if (verifyCalls === 1) return { ok: false, reason: "fetch failed", definitive: false }
+        return { ok: true, userId: "u-1" }
+      },
+    })
+    assert.equal(captured.ok, true, "网络抖动后的重试必须能成功")
+    assert.ok(verifyCalls >= 2, "非 definitive 失败不许拉黑候选")
+    assert.equal(captured.authorization, goodAuthorization)
+  } finally {
+    fileSystem.rmSync(profileDirectory, { recursive: true, force: true })
+  }
+})
+
+test("主机锚点：139.com.evil.tld 与 evil139.com 都不算云盘主机", async () => {
+  const { isMcloudHost } = await import("../src/cdp-login.mjs")
+  assert.equal(isMcloudHost("yun.139.com"), true)
+  assert.equal(isMcloudHost("139.com"), true)
+  assert.equal(isMcloudHost("139.com:443"), true)
+  assert.equal(isMcloudHost("139.com.evil.tld"), false)
+  assert.equal(isMcloudHost("evil139.com"), false)
+  assert.equal(isMcloudHost(""), false)
 })

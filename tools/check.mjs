@@ -62,18 +62,49 @@ const sourceModuleFiles = fileSystem
 }
 
 {
-  const scannedFilePaths = ["index.mjs", "README.md", "AGENTS.md", "docs/protocol.md", ...sourceModuleFiles]
+  const collectRepositoryFiles = (relativeDirectory) =>
+    fileSystem
+      .readdirSync(path.join(REPOSITORY_ROOT, relativeDirectory), { withFileTypes: true })
+      .flatMap((directoryEntry) =>
+        directoryEntry.isDirectory()
+          ? collectRepositoryFiles(`${relativeDirectory}/${directoryEntry.name}`)
+          : [`${relativeDirectory}/${directoryEntry.name}`],
+      )
+  const scannedFilePaths = [
+    "index.mjs",
+    "README.md",
+    "AGENTS.md",
+    "CHANGELOG.md",
+    "package.json",
+    "docs/protocol.md",
+    ...sourceModuleFiles,
+    ...collectRepositoryFiles("tools").filter((toolPath) => toolPath.endsWith(".mjs")),
+    ...collectRepositoryFiles("tests").filter((testPath) => testPath.endsWith(".mjs")),
+  ].filter((scannedPath) => repositoryPathExists(scannedPath))
+  const examplePhonePrefixes = ["13800138", "13900139"]
+  const examplePhoneNumbers = new Set(["13800138000", "17812344697", "13700137000", "13900139000"])
+  const localPathMarks = ["C:" + "\\Users", "D:" + "\\DSH", "/" + "Users/"]
+  const replacementCharacter = String.fromCharCode(0xfffd)
   const credentialOffences = []
   for (const scannedFilePath of scannedFilePaths) {
     const scannedText = readRepositoryFile(scannedFilePath)
     if (/Basic\s+[A-Za-z0-9+/]{40,}/.test(scannedText)) credentialOffences.push(`${scannedFilePath}: 看起来写进了真实令牌`)
     if (/eyJ[A-Za-z0-9_-]{20,}\./.test(scannedText)) credentialOffences.push(`${scannedFilePath}: 看起来写进了 JWT`)
-    if (/\b1[3-9]\d{9}\b/.test(scannedText) && !/13800|13900|1380013|placeholder/i.test(scannedText)) {
-      credentialOffences.push(`${scannedFilePath}: 出现完整手机号`)
+    const phoneNormalizedText = scannedText.replace(/(\+?86)(1[3-9]\d{9})/g, "$2")
+    for (const phoneMatch of phoneNormalizedText.matchAll(/(?<!\d)1[3-9]\d{9}(?!\d)/g)) {
+      const phoneNumber = phoneMatch[0]
+      if (examplePhoneNumbers.has(phoneNumber)) continue
+      if (examplePhonePrefixes.some((examplePrefix) => phoneNumber.startsWith(examplePrefix))) continue
+      credentialOffences.push(`${scannedFilePath}: 出现完整手机号 ${phoneNumber}`)
     }
+    for (const localPathMark of localPathMarks) {
+      if (scannedText.includes(localPathMark)) credentialOffences.push(`${scannedFilePath}: 出现本机路径 ${localPathMark}`)
+    }
+    if (scannedText.includes(replacementCharacter)) credentialOffences.push(`${scannedFilePath}: 出现乱码替换符 U+FFFD`)
+    if (scannedText.charCodeAt(0) === 0xfeff) credentialOffences.push(`${scannedFilePath}: 文件带 BOM`)
   }
   if (credentialOffences.length) credentialOffences.forEach(checkFailed)
-  else checkPassed("没有真实凭据 / 完整手机号")
+  else checkPassed("没有真实凭据 / 完整手机号 / 本机路径 / 乱码")
 }
 
 {

@@ -141,16 +141,42 @@ function credentialOf(auth) {
 }
 
 const expiryConfirmations = (globalThis.__magpieMcloudExpiryConfirm ??= new Map())
+const expiryInflight = (globalThis.__magpieMcloudExpiryInflight ??= new Map())
+const EXPIRY_CACHE_ENTRIES = 200
+const usageReports = (globalThis.__magpieMcloudUsageReports ??= new Map())
+const USAGE_CACHE_ENTRIES = 200
+
+function rememberUsage(cacheKey, report, failed) {
+  if (!usageReports.has(cacheKey) && usageReports.size >= USAGE_CACHE_ENTRIES) {
+    const oldestKey = usageReports.keys().next().value
+    if (oldestKey !== undefined) usageReports.delete(oldestKey)
+  }
+  usageReports.set(cacheKey, { at: Date.now(), failed, report })
+}
 
 async function expiredForReal(credential, signal) {
   if (!isExpired(credential)) return false
   const cacheKey = credential.authorization
   const cached = expiryConfirmations.get(cacheKey)
   if (cached && Date.now() - cached.checkedAt < 10 * 60_000) return !cached.alive
-  const verification = await verifyAuthorization({ authorization: cacheKey, signal }).catch(() => ({ ok: false, definitive: false }))
-  if (!verification.ok && !verification.definitive) return false
-  expiryConfirmations.set(cacheKey, { checkedAt: Date.now(), alive: verification.ok })
-  return !verification.ok
+  const pendingConfirmation = expiryInflight.get(cacheKey)
+  if (pendingConfirmation) return pendingConfirmation
+  const confirmationTask = (async () => {
+    const verification = await verifyAuthorization({ authorization: cacheKey, signal }).catch(() => ({ ok: false, definitive: false }))
+    if (!verification.ok && !verification.definitive) return false
+    if (!expiryConfirmations.has(cacheKey) && expiryConfirmations.size >= EXPIRY_CACHE_ENTRIES) {
+      const oldestKey = expiryConfirmations.keys().next().value
+      if (oldestKey !== undefined) expiryConfirmations.delete(oldestKey)
+    }
+    expiryConfirmations.set(cacheKey, { checkedAt: Date.now(), alive: verification.ok })
+    return !verification.ok
+  })()
+  expiryInflight.set(cacheKey, confirmationTask)
+  try {
+    return await confirmationTask
+  } finally {
+    expiryInflight.delete(cacheKey)
+  }
 }
 
 function expiredResponse(credential) {
@@ -164,8 +190,8 @@ function expiredResponse(credential) {
 
 async function verifyCredential(authorization, signal) {
   const verification = await verifyAuthorization({ authorization, signal })
-  if (verification.ok) return { ok: true, userId: verification.userId }
-  return { ok: false, reason: verification.reason || "令牌没通过校验" }
+  if (verification.ok) return { ok: true, userId: verification.userId, definitive: true }
+  return { ok: false, reason: verification.reason || "令牌没通过校验", definitive: verification.definitive !== false }
 }
 
 function successFrom(loginResult) {
@@ -371,7 +397,7 @@ export const LingxiPlugin = async (_input, options) => {
 
             if (/\/models$/.test(pathname)) {
               try {
-                const models = await accountModels({ authorization: credential.authorization })
+                const models = await accountModels({ authorization: credential.authorization, signal: init?.signal })
                 return Response.json({
                   object: "list",
                   data: models.map((accountModel) => ({
@@ -434,6 +460,16 @@ export const LingxiPlugin = async (_input, options) => {
             } catch (errorObject) {
               releaseOuterAbort()
               return errorResponse(errorObject)
+            }
+            if (modelId && !resolvedModelType) {
+              releaseOuterAbort()
+              return jsonError(
+                404,
+                `账号清单里没有模型 ${modelId}：换一个模型再试`,
+                CODES.modelNotFound,
+                "model_not_found",
+                { "X-Magpie-Sign-In": "kept" },
+              )
             }
 
             let attachment = null
@@ -732,10 +768,14 @@ export const LingxiPlugin = async (_input, options) => {
           return { error: failureMessage || "灵犀令牌不可用，请重新登录", signIn: credentialState.missing ? "expired" : "kept" }
         }
         const activeCredential = credentialState.credential
+        const usageCacheKey = activeCredential.authorization
+        const cachedUsage = usageReports.get(usageCacheKey)
+        if (cachedUsage && Date.now() - cachedUsage.at < (cachedUsage.failed ? 5000 : 60000)) return cachedUsage.report
         const expired = await expiredForReal(activeCredential, signal)
         const until = activeCredential.expiresAt || undefined
 
         let tokenWindow = null
+        let benefitAuthDead = false
         try {
           const userId = await ensureUserId({ authorization: activeCredential.authorization, signal })
           const tokenBenefit = await readTokenBenefit({ authorization: activeCredential.authorization, userId, signal })
@@ -754,16 +794,30 @@ export const LingxiPlugin = async (_input, options) => {
               display: `剩余 ${formatTokens(tokenBenefit.balance)}`,
             }
           }
-        } catch {}
+        } catch (benefitError) {
+          const benefitStatus = Number(benefitError?.status) || 0
+          if (benefitStatus === 401 || benefitStatus === 406) benefitAuthDead = true
+          else if (benefitStatus === 429 || benefitStatus >= 500) {
+            const transientReport = {
+              error: String(benefitError?.message || "额度接口暂时不可用"),
+              signIn: "kept",
+              windows: [],
+            }
+            rememberUsage(usageCacheKey, transientReport, true)
+            return transientReport
+          }
+        }
 
-        return {
+        const usageReport = {
           plan: PROVIDER_NAME,
           user: accountLabel(activeCredential) || undefined,
           until,
           renew: "off",
-          signIn: expired ? "expired" : "kept",
+          signIn: expired || benefitAuthDead ? "expired" : "kept",
           windows: tokenWindow ? [tokenWindow] : [],
         }
+        if (usageReport.signIn === "kept" && usageReport.windows.length) rememberUsage(usageCacheKey, usageReport, false)
+        return usageReport
       },
     },
 

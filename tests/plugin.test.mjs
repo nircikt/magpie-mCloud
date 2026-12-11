@@ -238,7 +238,7 @@ test("端到端：请求体 web_search=true 时打开联网搜索", async () => 
   await loader.fetch(`${loader.baseURL}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: "blian_qwen38_flash", stream: false, web_search: true, messages: [{ role: "user", content: "hi" }] }),
+    body: JSON.stringify({ model: "blian_qwen38_max", stream: false, web_search: true, messages: [{ role: "user", content: "hi" }] }),
   })
   const chatRequest = fakeUpstream.chats().at(-1)
   assert.equal(chatRequest.body.dialogueInput.enableForceNetworkSearch, true, "请求体 web_search=true 应打开")
@@ -257,7 +257,7 @@ test("端到端：MCLOUD_WEB_SEARCH=1 时打开联网搜索", async () => {
     await loader.fetch(`${loader.baseURL}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model: "blian_qwen38_flash", stream: false, messages: [{ role: "user", content: "hi" }] }),
+      body: JSON.stringify({ model: "blian_qwen38_max", stream: false, messages: [{ role: "user", content: "hi" }] }),
     })
     const chatRequest = fakeUpstream.chats().at(-1)
     assert.equal(chatRequest.body.dialogueInput.enableForceNetworkSearch, true, "环境变量覆盖默认")

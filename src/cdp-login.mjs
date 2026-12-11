@@ -347,7 +347,7 @@ export function parseDevToolsActivePort(portFileText) {
 
 export function pickLoginPageTarget(targetList) {
   const pageTargets = (targetList || []).filter((targetEntry) => targetEntry.type === "page")
-  const loginPageTarget = pageTargets.find((targetEntry) => /139\.com/.test(targetEntry.url || ""))
+  const loginPageTarget = pageTargets.find((targetEntry) => isMcloudHost(hostOfUrl(targetEntry.url || "")))
   return loginPageTarget || null
 }
 
@@ -355,7 +355,7 @@ export function shouldReplacePageTarget(attachedUrl, targetList) {
   const loginPageTarget = pickLoginPageTarget(targetList)
   if (!loginPageTarget) return false
   if (!attachedUrl) return true
-  return !/139\.com/.test(attachedUrl)
+  return !isMcloudHost(hostOfUrl(attachedUrl))
 }
 
 async function readDevToolsEndpoint(profile, launcherGone) {
@@ -436,6 +436,20 @@ export function hostOfUrl(urlText) {
   }
 }
 
+export function isMcloudHost(hostText) {
+  const hostname = String(hostText || "").split(":")[0].toLowerCase()
+  return hostname === "139.com" || hostname.endsWith(".139.com")
+}
+
+async function liveEndpointWithRetries(profile, fetchImpl) {
+  for (let probeAttempt = 0; probeAttempt < 3; probeAttempt += 1) {
+    const endpoint = await liveEndpointOf(profile, fetchImpl)
+    if (endpoint) return endpoint
+    if (probeAttempt < 2) await new Promise((resolveProbeGap) => setTimeout(resolveProbeGap, 400))
+  }
+  return null
+}
+
 export function clickSelectorScript(selectorText) {
   return `(() => {
   const matchedNodes = [...document.querySelectorAll(${JSON.stringify(selectorText)})].filter((node) => !!node.offsetParent)
@@ -477,7 +491,7 @@ export async function startLoginWindow({
   const resolvedProxyServer = proxyServer === undefined ? loginProxyServer(env) : proxyServer
   const profile = profilePath || loginProfilePath({ env })
   const keepProfile = String(env.MCLOUD_LOGIN_PROFILE || "").trim() !== "fresh"
-  const existingEndpoint = await liveEndpointOf(profile, fetchImpl)
+  const existingEndpoint = await liveEndpointWithRetries(profile, fetchImpl)
   if (!existingEndpoint) {
     try {
       fileSystem.rmSync(path.join(profile, "DevToolsActivePort"), { force: true })
@@ -578,20 +592,31 @@ export async function startLoginWindow({
   const requestHosts = new Map()
   const recentRequests = []
   let observedCredential = null
+  let observedHostIsMcloud = false
+  const considerObservedCredential = (candidateCredential, requestHost) => {
+    if (!candidateCredential) return
+    const hostIsMcloud = isMcloudHost(requestHost)
+    if (hostIsMcloud || !observedCredential || !observedHostIsMcloud) {
+      observedCredential = candidateCredential
+      observedHostIsMcloud = hostIsMcloud
+    }
+  }
   let pageLevelClient = null
   let attachedTargetId = ""
   const recordPageEvent = (message) => {
     if (message.method === "Network.requestWillBeSent") {
       const requestUrl = message.params.request?.url || ""
       requestHosts.set(message.params.requestId, hostOfUrl(requestUrl))
-      if (recentRequests.length < 200) recentRequests.push({ url: requestUrl, method: message.params.request?.method || "" })
-      const headerCredential = credentialFromRequestHeaders(message.params.request?.headers)
-      if (headerCredential) observedCredential = headerCredential
+      if (recentRequests.length >= 200) recentRequests.shift()
+      recentRequests.push({ url: requestUrl, method: message.params.request?.method || "" })
+      considerObservedCredential(credentialFromRequestHeaders(message.params.request?.headers), hostOfUrl(requestUrl))
       return
     }
     if (message.method === "Network.requestWillBeSentExtraInfo") {
-      const extraCredential = credentialFromRequestHeaders(message.params.headers)
-      if (extraCredential) observedCredential = extraCredential
+      considerObservedCredential(
+        credentialFromRequestHeaders(message.params.headers),
+        requestHosts.get(message.params.requestId) || "",
+      )
       return
     }
     if (message.method !== "Network.loadingFailed") return
@@ -665,7 +690,7 @@ export async function startLoginWindow({
   const collectCookieCandidates = async () => {
     try {
       const { cookies } = await browserLevelClient.call("Storage.getCookies", {})
-      const matchedCookies = (cookies || []).filter((cookieEntry) => String(cookieEntry.domain || "").includes("139.com"))
+      const matchedCookies = (cookies || []).filter((cookieEntry) => isMcloudHost(String(cookieEntry.domain || "").replace(/^\./, "")))
       const joinedCookieHeader = matchedCookies.map((cookieEntry) => `${cookieEntry.name}=${cookieEntry.value}`).join("; ")
       return credentialCandidatesFromPageProbe({ cookie: joinedCookieHeader })
     } catch {
@@ -804,6 +829,7 @@ export async function startLoginWindow({
           const verificationResult = await verify(candidateEntry.authorization, signal).catch((verifyError) => ({
             ok: false,
             reason: String(verifyError?.message || verifyError),
+            definitive: false,
           }))
           if (verificationResult?.ok) {
             const verifiedCredential = {
@@ -815,7 +841,7 @@ export async function startLoginWindow({
             if (verificationResult.userId) verifiedCredential.userId = verificationResult.userId
             return verifiedCredential
           }
-          rejectedCandidateKeys.add(candidateEntry.key)
+          if (verificationResult?.definitive !== false) rejectedCandidateKeys.add(candidateEntry.key)
           lastFailureReason = verificationResult?.reason || "令牌没通过校验"
           traceLogin({ round: progressRound, rejected: candidateEntry.kind || "paired", reason: lastFailureReason })
         }

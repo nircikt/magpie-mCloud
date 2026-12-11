@@ -123,6 +123,10 @@ export async function verifyAuthorization({ authorization, fetchImpl = resolveFe
         signal,
       })
       const userId = String(userPayload?.data?.userDomainId || userPayload?.data?.userId || "")
+      if (!userId) {
+        failureReasons.push(`getUser ${version}: 响应里没有 userDomainId`)
+        continue
+      }
       return { ok: true, userId, version }
     } catch (verifyError) {
       const verifyStatus = Number(verifyError?.status) || 0

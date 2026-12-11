@@ -19,11 +19,13 @@ export async function remoteUrlToBuffer(url, { fetchImpl = resolveFetch(), signa
   try {
     const remoteResponse = await fetchImpl(urlText, { signal: timeoutController.signal })
     if (!remoteResponse.ok) {
+      remoteResponse.body?.cancel?.().catch(() => {})
       const downloadStatus = remoteResponse.status >= 400 && remoteResponse.status < 500 ? 400 : 502
       throw new UpstreamError(`附件链接下载失败：HTTP ${remoteResponse.status}`, { status: downloadStatus })
     }
     const declaredLength = Number(remoteResponse.headers.get("content-length") || 0)
     if (declaredLength > MAX_REMOTE_ATTACHMENT_BYTES) {
+      remoteResponse.body?.cancel?.().catch(() => {})
       throw new UpstreamError("附件超过 20MB：换一个小一点的文件", { status: 400 })
     }
     const remoteBytes = await readBodyCapped(remoteResponse, MAX_REMOTE_ATTACHMENT_BYTES)
@@ -187,7 +189,10 @@ export async function uploadToCloud({
       })
       if (!putResponse.ok) {
         const putErrorText = await putResponse.text().catch(() => "")
-        throw new Error(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`)
+        throw new UpstreamError(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`, {
+          status: putResponse.status,
+          body: putErrorText.slice(0, 2000),
+        })
       }
     } catch (putError) {
       if (putController.signal.aborted && !signal?.aborted) {
@@ -220,11 +225,12 @@ export async function uploadToCloud({
 
 export function dataUrlToBuffer(url) {
   const urlText = String(url || "")
-  const dataUrlMatch = /^data:([^;,]+)?(;base64)?,([\s\S]*)$/.exec(urlText)
+  const dataUrlMatch = /^data:([^,]*),([\s\S]*)$/.exec(urlText)
   if (!dataUrlMatch) return null
-  const mime = dataUrlMatch[1] || "application/octet-stream"
-  const isBase64Payload = !!dataUrlMatch[2]
-  const payloadText = dataUrlMatch[3]
+  const headerSegments = dataUrlMatch[1].split(";")
+  const mime = headerSegments[0].trim() || "application/octet-stream"
+  const isBase64Payload = headerSegments.slice(1).some((segment) => segment.trim().toLowerCase() === "base64")
+  const payloadText = dataUrlMatch[2]
   const buffer = isBase64Payload
     ? Buffer.from(payloadText, "base64")
     : Buffer.from(decodeURIComponentSafe(payloadText), "utf8")

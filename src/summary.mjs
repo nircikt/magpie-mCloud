@@ -46,9 +46,13 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
     fetchImpl,
   })
   const contentType = res.headers.get("content-type") || ""
-  if (!res.ok || contentType.includes("application/json") || !res.body) return ""
+  if (!res.ok || contentType.includes("application/json") || !res.body) {
+    await res.text().catch(() => "")
+    return ""
+  }
   let lastPayload = ""
   let lastFrame = null
+  let sawError = false
   const frameOf = (framePayload) => {
     if (framePayload !== lastPayload) {
       lastPayload = framePayload
@@ -60,14 +64,18 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
     res.body,
     (framePayload) => {
       const frame = frameOf(framePayload)
-      if (frame.text) summaryText += frame.text
+      if (frame.error) sawError = true
+      if (frame.text && !sawError) summaryText += frame.text
     },
     {
-      isFinishPayload: (framePayload) => frameOf(framePayload).done === true,
+      isFinishPayload: (framePayload) => {
+        const finishFrame = frameOf(framePayload)
+        return finishFrame.done === true || !!finishFrame.error
+      },
       renewsIdle: (framePayload) => !frameOf(framePayload).skip,
     },
   )
-  return summaryText
+  return sawError ? "" : summaryText
 }
 
 export async function prefixSummary({ authorization, userId, prefixText, signal, fetchImpl = resolveFetch() } = {}) {
@@ -89,7 +97,7 @@ export async function prefixSummary({ authorization, userId, prefixText, signal,
   const instruction =
     "把下面这段对话历史压缩成不超过 1200 字的要点摘要。必须保留：所有数字、编号、日期、金额、人名、地名、文件名、用户偏好与已做出的决定。只输出摘要正文，不要开场白。\n\n"
   const usableLength = MAX_BUDGET - instruction.length
-  const coveredText = sourceText.slice(0, usableLength)
+  const coveredText = sourceText.slice(-usableLength)
   const dialogue = instruction + coveredText
   const summaryTask = (async () => {
     let summaryText = ""
@@ -102,7 +110,7 @@ export async function prefixSummary({ authorization, userId, prefixText, signal,
     }
     let summary = summaryText.trim().slice(0, SUMMARY_MAX_CHARS)
     if (sourceText.length > usableLength) {
-      summary += `\n（本摘要仅覆盖被裁前文的前 ${usableLength} 字符，共 ${sourceText.length} 字符，其余更早内容缺失。）`
+      summary += `\n（本摘要仅覆盖被裁前文的后 ${usableLength} 字符，共 ${sourceText.length} 字符，更早内容缺失。）`
     }
     storeSummary(cacheKey, summary)
     return summary

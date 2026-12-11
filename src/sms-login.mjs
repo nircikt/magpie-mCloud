@@ -1,6 +1,6 @@
 import { fetchUserId } from "./api.mjs"
 import { findBrowser, startLoginWindow } from "./cdp-login.mjs"
-import { maskPhone } from "./credential.mjs"
+import { maskPhone, normalizeCredential } from "./credential.mjs"
 import { loginPanelFromPageProbe } from "./page-probe.mjs"
 
 const AUTHORIZATION_KEY = "authorization"
@@ -109,11 +109,14 @@ export function createSmsLoginMethod({
   }
 
   const waitForSendConfirmation = async (flow) => {
+    const loginWindow = flow.loginWindow
+    if (!loginWindow) return null
     const deadline = now() + SEND_CONFIRM_WINDOW_MS
     const handsOffDeadline = now() + HANDS_OFF_MS
     for (;;) {
-      if (flow.loginWindow.smsSendRequested?.() === true) return flow.loginWindow.readPanel().catch(() => null)
-      const panel = await flow.loginWindow.readPanel().catch(() => null)
+      if (flow.stage === "closed" || !flow.loginWindow) return null
+      if (loginWindow.smsSendRequested?.() === true) return loginWindow.readPanel().catch(() => null)
+      const panel = await loginWindow.readPanel().catch(() => null)
       const captchaShown = panel && panel.captchaNodes > 0
       const sendConfirmed = panel && (panel.countdown > 0 || panel.resendButton > 0)
       if (captchaShown || sendConfirmed || now() > deadline) return panel
@@ -123,14 +126,17 @@ export function createSmsLoginMethod({
   }
 
   const readCountdownSeconds = async (flow) => {
-    if (typeof flow.loginWindow.evaluate !== "function") return 0
-    const countdownText = await flow.loginWindow.evaluate(COUNTDOWN_TEXT_SCRIPT).catch(() => "")
+    const loginWindow = flow.loginWindow
+    if (!loginWindow || typeof loginWindow.evaluate !== "function") return 0
+    const countdownText = await loginWindow.evaluate(COUNTDOWN_TEXT_SCRIPT).catch(() => "")
     const secondsMatch = /^(\d+)\s*秒/.exec(String(countdownText || "").trim())
     return secondsMatch ? Number(secondsMatch[1]) : 0
   }
 
   const resendThrottlePrompt = async (flow) => {
-    const resendPanel = await flow.loginWindow.readPanel().catch(() => null)
+    const loginWindow = flow.loginWindow
+    if (!loginWindow) return null
+    const resendPanel = await loginWindow.readPanel().catch(() => null)
     if (!resendPanel || !(resendPanel.countdown > 0) || resendPanel.resendButton > 0) return null
     const countdownSeconds = await readCountdownSeconds(flow)
     const countdownHint = countdownSeconds > 0 ? `还剩约 ${countdownSeconds} 秒` : "还没结束"
@@ -138,20 +144,25 @@ export function createSmsLoginMethod({
   }
 
   const sendCode = async (flow) => {
-    const fillResult = await flow.loginWindow.fillVisibleInput({ maxLength: 11, text: flow.phone }).catch(() => "error")
+    const loginWindow = flow.loginWindow
+    if (!loginWindow) return smsCodePrompt("这条短信登录已作废（窗口被接管或关闭）：重新发起登录即可")
+    const fillResult = await loginWindow.fillVisibleInput({ maxLength: 11, text: flow.phone }).catch(() => "error")
     if (fillResult !== "filled") {
       closeFlow(flow, `登录窗口里没找到手机号输入框（${fillResult || "页面没就绪"}）。请重新登录，等登录页出来再试`)
       pendingFlow = null
       return null
     }
-    const clickedCount = await flow.loginWindow.clickText("获取验证码").catch(() => 0)
+    const clickedCount = await loginWindow.clickText("获取验证码").catch(() => 0)
     const panel = await waitForSendConfirmation(flow)
-    const sendRequested = flow.loginWindow.smsSendRequested?.() === true
-    const failedHosts = await flow.loginWindow.failedHosts().catch(() => [])
+    if (flow.stage === "closed" || !flow.loginWindow) {
+      return smsCodePrompt("这条短信登录已作废（窗口被接管或关闭）：重新发起登录即可")
+    }
+    const sendRequested = loginWindow.smsSendRequested?.() === true
+    const failedHosts = await loginWindow.failedHosts().catch(() => [])
     const captchaReport = captchaHostHint(failedHosts)
     flow.stage = "code"
     if (panel && (panel.captchaNodes > 0 || (!sendRequested && panel.pictureCodeInputs === 0))) {
-      await flow.loginWindow
+      await loginWindow
         .showNotice?.("插件已填好手机号。请拖动滑块完成验证——拖完不用切回这里，短信会自己发。")
         .catch(() => null)
     }
@@ -162,22 +173,24 @@ export function createSmsLoginMethod({
       return smsCodePrompt(`验证码已发出（${maskPhone(flow.phone)}）。收到后把 6 位数字填在这里；输入 0 重发${captchaReport}`)
     }
     const clickHint = clickedCount > 0 ? "已经点过「获取验证码」但没看到发送请求" : "页面上没找到「获取验证码」按钮"
-    await flow.loginWindow
+    await loginWindow
       .showNotice?.(`插件点过「获取验证码」，但没看到请求发出。\n请在这个窗口里手动点一次（有滑块就拖一下）。`)
       .catch(() => null)
     return smsCodePrompt(`${clickHint}：手机收到短信就直接填；没收到请在登录窗口里手动操作（滑块要拖）${captchaReport}`)
   }
 
   const submitCode = async (flow, smsCode, signal) => {
-    const fillResult = await flow.loginWindow.fillVisibleInput({ maxLength: 6, text: smsCode }).catch(() => "error")
+    const loginWindow = flow.loginWindow
+    if (!loginWindow) return smsCodePrompt("登录窗口已关闭：请重新发起短信登录")
+    const fillResult = await loginWindow.fillVisibleInput({ maxLength: 6, text: smsCode }).catch(() => "error")
     if (fillResult !== "filled") {
       flow.stage = "code"
       return smsCodePrompt(`登录窗口里没找到验证码输入框（${fillResult || "页面没就绪"}）：在窗口里手动输入验证码也能继续`)
     }
-    await flow.loginWindow.clickText("登录/注册").catch(() => 0)
-    await flow.loginWindow.clickText("登录").catch(() => 0)
+    await loginWindow.clickText("登录/注册").catch(() => 0)
+    await loginWindow.clickText("登录").catch(() => 0)
     flow.stage = "verifying"
-    const captured = await flow.loginWindow.waitForCredential({ timeoutMs: LOGIN_WAIT_MS, verify: verifyCredential, signal })
+    const captured = await loginWindow.waitForCredential({ timeoutMs: LOGIN_WAIT_MS, verify: verifyCredential, signal })
     if (!captured.ok) {
       flow.stage = "code"
       return smsCodePrompt(`${captured.reason}。可以再输一次验证码，或输入 0 重发`)
@@ -187,6 +200,7 @@ export function createSmsLoginMethod({
       phone: captured.account,
       userId: captured.userId || "",
       unverified: captured.unverified === true,
+      expiresAt: normalizeCredential(captured[AUTHORIZATION_KEY] || "").credential?.expiresAt || null,
     }
     flow.stage = "verified"
     closeFlow(flow)
@@ -260,6 +274,7 @@ export function createSmsLoginMethod({
       key: completedCredential.authorizationText,
       accountId: maskedPhone,
       ...(completedCredential.userId ? { uid: completedCredential.userId } : {}),
+      ...(completedCredential.expiresAt ? { expires: completedCredential.expiresAt } : {}),
       metadata: { kind: "mcloud-sms", phone: maskedPhone, ...(completedCredential.unverified ? { unverified: true } : {}) },
     }
   }

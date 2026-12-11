@@ -34,6 +34,24 @@ const NETWORK_TEXT = /fetch failed|ECONNRESET|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|E
 
 const KEPT_HEADER = Object.freeze({ "X-Magpie-Sign-In": "kept" })
 
+const RETRY_AFTER_CAP_SECONDS = 60
+const RETRY_AFTER_DEFAULT_SECONDS = 20
+
+export function retryAfterSeconds(headerValue) {
+  const rawText = String(headerValue ?? "").trim()
+  if (!rawText) return RETRY_AFTER_DEFAULT_SECONDS
+  if (/^\d+(\.\d+)?$/.test(rawText)) {
+    const numericSeconds = Number(rawText)
+    return Number.isFinite(numericSeconds) ? Math.min(Math.max(0, Math.ceil(numericSeconds)), RETRY_AFTER_CAP_SECONDS) : RETRY_AFTER_DEFAULT_SECONDS
+  }
+  const dateMs = Date.parse(rawText)
+  if (Number.isFinite(dateMs)) {
+    const deltaSeconds = Math.ceil((dateMs - Date.now()) / 1000)
+    return Math.min(Math.max(0, deltaSeconds), RETRY_AFTER_CAP_SECONDS)
+  }
+  return RETRY_AFTER_DEFAULT_SECONDS
+}
+
 function errorBody({ message, code, type, status }) {
   return { error: { message: String(message || ""), type, code, status } }
 }
@@ -111,7 +129,7 @@ export function errorResponse(err) {
   if (httpStatus === 402) return jsonError(402, message, CODES.insufficientQuota, "insufficient_quota", KEPT_HEADER)
   if (httpStatus === 413) return jsonError(413, message || "请求体过大", CODES.invalidRequest)
   if (httpStatus === 429) {
-    const retryAfter = String(err?.retryAfter || "20")
+    const retryAfter = String(retryAfterSeconds(err?.retryAfter))
     return jsonError(429, message || "上游限流：稍后再试或换一个账号", CODES.rateLimited, "rate_limited", { "Retry-After": retryAfter })
   }
   if (httpStatus === 501) return jsonError(501, message, CODES.notImplemented, "not_implemented")

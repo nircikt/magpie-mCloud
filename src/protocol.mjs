@@ -66,7 +66,7 @@ function leadCopyText(leadCopyValue) {
 function meaningfulErrorMessage(errorText) {
   const trimmedText = typeof errorText === "string" ? errorText.trim() : ""
   if (!trimmedText) return ""
-  return /失败|错误|异常|超时|拒绝|无效|不足|用完|耗尽|额度|权益|余额|频繁|限流|超出|限制|error|fail|timeout|denied|invalid|quota|limit|rate/i.test(trimmedText) ? trimmedText : ""
+  return /失败|错误|异常|超时|拒绝|无效|不足|用完|耗尽|额度|权益|余额|频繁|限流|超出|限制|人数较多|繁忙|排队|稍后再试|error|fail|timeout|denied|invalid|quota|limit|rate|busy|queue|overload/i.test(trimmedText) ? trimmedText : ""
 }
 
 export function appendDelta(previousText, deltaChunk) {
@@ -120,6 +120,7 @@ export async function readSse(body, onPayload, { idleMs = bodyIdleMs(), isFinish
     lineBuffer += textDecoder.decode(value, { stream: true })
     const lines = lineBuffer.split(/\r?\n/)
     lineBuffer = lines.pop() ?? ""
+    if (lineBuffer.trimStart().startsWith("data:")) idleDeadline = Date.now() + idleMs
     for (const line of lines) {
       handleLine(line)
       if (finished) break

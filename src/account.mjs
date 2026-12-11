@@ -10,6 +10,8 @@ const sharedState = (globalThis.__magpieMcloudAccountState ??= {
   accountQueues: new Map(),
   activeReaders: new Map(),
   readerWaiters: new Map(),
+  configInflight: new Map(),
+  configFailures: new Map(),
 })
 const userIdCache = sharedState.userIdCache
 const configCache = sharedState.configCache
@@ -57,27 +59,46 @@ export async function accountModels({ authorization, fetchImpl = resolveFetch(),
   const cacheKey = cacheKeyOf(authorization)
   const cachedModels = recallCacheRecord(configCache, cacheKey)
   if (cachedModels) return cachedModels
+  const failureRecord = sharedState.configFailures.get(cacheKey)
+  if (failureRecord && Date.now() - failureRecord.failedAt < 30_000) throw failureRecord.error
+  const pendingConfig = sharedState.configInflight.get(cacheKey)
+  if (pendingConfig) return pendingConfig
 
-  const userId = await ensureUserId({ authorization, fetchImpl, signal })
-  const accountConfig = await getAccountConfig({ authorization, userId, fetchImpl, signal })
-  const rawModelList = Array.isArray(accountConfig?.modelList) ? accountConfig.modelList : []
-  const models = rawModelList
-    .map((modelItem) => ({
-      code: String(modelItem.modelType || modelItem.code || "").trim(),
-      name: String(modelItem.description || modelItem.name || "").trim(),
-      thinking: modelItem.enableSetThinking !== false,
-      search: modelItem.enableNetworkSearch !== false,
-      current: modelItem.defaultMode === 1,
-    }))
-    .filter((modelItem) => modelItem.code)
+  const configTask = (async () => {
+    const userId = await ensureUserId({ authorization, fetchImpl, signal })
+    const accountConfig = await getAccountConfig({ authorization, userId, fetchImpl, signal })
+    const rawModelList = Array.isArray(accountConfig?.modelList) ? accountConfig.modelList : []
+    const models = rawModelList
+      .map((modelItem) => ({
+        code: String(modelItem.modelType || modelItem.code || "").trim(),
+        name: String(modelItem.description || modelItem.name || "").trim(),
+        thinking: modelItem.enableSetThinking !== false,
+        search: modelItem.enableNetworkSearch !== false,
+        current: modelItem.defaultMode === 1,
+      }))
+      .filter((modelItem) => modelItem.code)
 
-  if (!models.length) throw new UpstreamError("账号没有可用模型（权益可能没开通）", { status: 502 })
+    if (!models.length) throw new UpstreamError("账号没有可用模型（权益可能没开通）", { status: 502 })
 
-  const currentModel = models.find((modelItem) => modelItem.current)
-  if (currentModel && recallCacheRecord(lastModelType, cacheKey) === undefined) storeCacheRecord(lastModelType, cacheKey, currentModel.code)
+    const currentModel = models.find((modelItem) => modelItem.current)
+    if (currentModel && recallCacheRecord(lastModelType, cacheKey) === undefined) storeCacheRecord(lastModelType, cacheKey, currentModel.code)
 
-  storeCacheRecord(configCache, cacheKey, models)
-  return models
+    storeCacheRecord(configCache, cacheKey, models)
+    return models
+  })().catch((configError) => {
+    if (!sharedState.configFailures.has(cacheKey) && sharedState.configFailures.size >= HIGHEST_CACHE_ENTRIES) {
+      const oldestFailureKey = sharedState.configFailures.keys().next().value
+      if (oldestFailureKey !== undefined) sharedState.configFailures.delete(oldestFailureKey)
+    }
+    sharedState.configFailures.set(cacheKey, { failedAt: Date.now(), error: configError })
+    throw configError
+  })
+  sharedState.configInflight.set(cacheKey, configTask)
+  try {
+    return await configTask
+  } finally {
+    sharedState.configInflight.delete(cacheKey)
+  }
 }
 
 export async function resolveModelType({ authorization, modelId, fetchImpl = resolveFetch(), signal } = {}) {

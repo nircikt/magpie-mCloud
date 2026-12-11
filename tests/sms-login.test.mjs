@@ -307,3 +307,64 @@ test("短信登录：并发第二条登录接管而不是共用第一条的窗�
   assert.equal(second.calls.fills.length, 1, "填表发生在第二个窗口")
   assert.equal(first.calls.fills.length, 1)
 })
+
+test("短信登录：在飞确认循环被接管 → 旧对话收失败提示而不是 TypeError", async () => {
+  let releasePanel
+  const panelGate = new Promise((resolvePanel) => {
+    releasePanel = resolvePanel
+  })
+  const blockingWindow = {
+    async fillVisibleInput() {
+      return "filled"
+    },
+    async clickText() {
+      return 1
+    },
+    async readPanel() {
+      await panelGate
+      return { phoneInputs: 1, codeInputs: 1, sendButton: 0, resendButton: 1, loginButton: 1, captchaNodes: 0 }
+    },
+    async failedHosts() {
+      return []
+    },
+    async waitForCredential() {
+      return { ok: false, reason: "还没拿到令牌" }
+    },
+    stop() {},
+  }
+  const freshWindow = createFakeWindow().fakeWindow
+  const windowQueue = [blockingWindow, freshWindow]
+  const method = createSmsLoginMethod({
+    openWindow: async () => windowQueue.shift(),
+    findBrowserExecutable: () => "chrome",
+    wait: async () => {},
+  })
+  await method.ask({})
+  const firstAsk = method.ask({ mobile: PHONE })
+  await new Promise((resolveTick) => setTimeout(resolveTick, 10))
+  const takeoverPrompt = await method.ask({})
+  assert.equal(takeoverPrompt.key, "mobile", "接管后新登录从手机号开始")
+  releasePanel()
+  const firstResult = await firstAsk
+  assert.ok(firstResult, "旧对话必须拿到结果而不是空指针异常")
+  assert.match(firstResult.message, /作废/, "被接管的旧对话要明确告知作废")
+})
+
+test("短信登录：成功记录带 expires，与扫码路一致", async () => {
+  const expiresAt = new Date(Date.now() + 86_400_000).toISOString()
+  const tokenWithExpiry = `Basic ${Buffer.from(`mobile:${PHONE}:${"k".repeat(32)}|${Date.parse(expiresAt)}`, "utf8").toString("base64")}`
+  const { fakeWindow } = createFakeWindow({
+    captured: { ok: true, authorization: tokenWithExpiry, account: PHONE, userId: "u-1" },
+  })
+  const method = createSmsLoginMethod({
+    openWindow: async () => fakeWindow,
+    findBrowserExecutable: () => "chrome",
+    verifyCredential: async () => ({ ok: true, userId: "u-1" }),
+  })
+  await method.ask({})
+  await method.ask({ mobile: PHONE })
+  await method.ask({ sms_code: "123456" })
+  const result = await method.authorize()
+  assert.equal(result.type, "success")
+  assert.equal(result.expires, expiresAt, "短信路也要报到期时间")
+})

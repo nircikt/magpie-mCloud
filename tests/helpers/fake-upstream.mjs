@@ -101,21 +101,25 @@ export async function startFakeUpstream(opts = {}) {
       return responseObject.end(JSON.stringify({ success: true, data: { fileId: "f-test-1" } }))
     }
     if (requestObject.method === "PUT" && path.startsWith("/put/")) {
-      responseObject.writeHead(200, { "content-type": "text/plain" })
+      responseObject.writeHead(opts.putStatus || 200, { "content-type": "text/plain" })
       return responseObject.end("ok")
     }
     if (path === "/isbo2/openApi/queryAvailableBenefitV2") {
-      responseObject.writeHead(200, { "content-type": "application/json" })
+      responseObject.writeHead(opts.benefitStatus || 200, { "content-type": "application/json" })
       return responseObject.end(
         JSON.stringify({
           success: true,
-          data: { userAvailableBenefitList: [{ benefitNo: "RHR135", benefitValue: 600000, benefitUsed: 100000 }] },
+          data: {
+            userAvailableBenefitList: [
+              opts.benefit ? opts.benefit() : { benefitNo: "RHR135", benefitValue: 600000, benefitUsed: 100000 },
+            ],
+          },
         }),
       )
     }
     if (path === "/user/getUser") {
       responseObject.writeHead(200, { "content-type": "application/json" })
-      return responseObject.end(JSON.stringify({ success: true, data: { userDomainId: "u-test-1" } }))
+      return responseObject.end(JSON.stringify({ success: true, data: opts.getUser ? opts.getUser() : { userDomainId: "u-test-1" } }))
     }
     if (path === "/api/outer/assistant/chat/config/get") {
       if (configGetDown) {
