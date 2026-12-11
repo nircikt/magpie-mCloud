@@ -97,21 +97,21 @@ export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
   if (!renderedEntries.length) return ""
 
   const keptEntries = renderedEntries.slice()
-  let totalLength = joinedLengthOf(keptEntries)
-  while (keptEntries.length > 1 && totalLength > budget) {
-    totalLength -= keptEntries[0].messageText.length + MESSAGE_SEPARATOR.length
-    keptEntries.shift()
+  const currentTask = renderedEntries.findLast((entry) => entry.messageRole === "user")
+  const newestEntry = renderedEntries.at(-1)
+  if (joinedLengthOf(keptEntries) <= budget) return keptEntries.map((entry) => entry.messageText).join(MESSAGE_SEPARATOR)
+  while (joinedLengthOf(keptEntries) > budget && keptEntries.length > (currentTask && currentTask !== newestEntry ? 2 : 1)) {
+    const removableIndex = keptEntries.findIndex((entry) => entry !== currentTask && entry !== newestEntry)
+    if (removableIndex < 0) break
+    keptEntries.splice(removableIndex, 1)
   }
-  if (totalLength > budget && keptEntries.length === 1 && keptEntries[0].messageRole !== "user") {
-    const singleEntry = keptEntries[0]
-    const lastUserEntry = renderedEntries.findLast((renderedEntry) => renderedEntry.messageRole === "user")
-    const userPrefix =
-      lastUserEntry && lastUserEntry.messageText.length + MESSAGE_SEPARATOR.length < budget / 2
-        ? lastUserEntry.messageText + MESSAGE_SEPARATOR
-        : ""
-    return userPrefix + truncateOversizedMessage(singleEntry.messageText, budget - userPrefix.length)
+  if (joinedLengthOf(keptEntries) > budget) {
+    if (keptEntries.length === 1) return truncateOversizedMessage(keptEntries[0].messageText, budget)
+    const taskBudget = Math.min(currentTask.messageText.length, Math.floor(budget * 0.7))
+    const taskText = truncateOversizedMessage(currentTask.messageText, taskBudget)
+    const newestText = truncateOversizedMessage(newestEntry.messageText, budget - taskText.length - MESSAGE_SEPARATOR.length)
+    return taskText + MESSAGE_SEPARATOR + newestText
   }
-
   return keptEntries.map((renderedEntry) => renderedEntry.messageText).join(MESSAGE_SEPARATOR)
 }
 

@@ -25,7 +25,7 @@ test("超预算：先丢最早的历史，最后一条用户提问完整保留",
   assert.ok(!dialogueText.includes("历史 0 "), "最早的历史应被丢掉")
 })
 
-test("超预算：最后一条用户提问本身很长时保持完整", () => {
+test("超预算：最后一条用户提问两端保留并说明省略", () => {
   const longQuestion = "问".repeat(500)
   const dialogueText = buildDialogue(
     [
@@ -35,5 +35,7 @@ test("超预算：最后一条用户提问本身很长时保持完整", () => {
     ],
     { budget: 300 },
   )
-  assert.ok(dialogueText.includes(longQuestion))
+  assert.ok(dialogueText.length <= 300)
+  assert.match(dialogueText, /中间约/)
+  assert.ok(dialogueText.endsWith("问".repeat(50)))
 })

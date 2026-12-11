@@ -84,10 +84,11 @@ test("单条超长工具结果被截断并带省略提示，用户提问留住",
   assert.match(builtDialogue, /字符被省略/)
 })
 
-test("单条超长用户提问保持完整不截断", () => {
+test("单条超长用户提问按预算保留两端", () => {
   const longQuestion = "问".repeat(50000)
   const builtDialogue = buildDialogue([{ role: "user", content: longQuestion }], { budget: 14000 })
-  assert.ok(builtDialogue.includes(longQuestion))
+  assert.ok(builtDialogue.length <= 14000)
+  assert.match(builtDialogue, /中间约/)
 })
 
 test("renderMessage 认扁平 tool_call 形状", () => {

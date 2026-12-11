@@ -209,7 +209,7 @@ test("回归 B3：切模型任务必须等在飞的同模型轮结束（读写�
   assert.equal(switchTaskRan, true)
 })
 
-test("回归 B4：单条超 40k 消息 → 只做一次必败调用，不空转三次", async () => {
+test("回归 B4：单条超 40k 消息按预算裁剪，持续拒绝最多三次", async () => {
   let attemptCount = 0
   fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
     attemptCount += 1
@@ -223,7 +223,7 @@ test("回归 B4：单条超 40k 消息 → 只做一次必败调用，不空转�
     messages: [{ role: "user", content: "x".repeat(45000) }],
     fetchImpl: realFetch,
   })
-  assert.equal(attemptCount, 1, "裁剪不动的单条超长消息不该重复打上游")
+  assert.equal(attemptCount, 3)
   assert.equal(turnResult.code, "10030301")
 })
 
