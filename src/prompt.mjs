@@ -79,33 +79,13 @@ export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
   let totalLength = joinedLengthOf(keptEntries)
   let firstKeptPosition = 0
   const lastDroppablePosition = lastUserPosition >= 0 ? lastUserPosition - 1 : keptEntries.length - 2
-  while (keptEntries.length > 2 && totalLength > budget && firstKeptPosition <= lastDroppablePosition) {
+  while (keptEntries.length > 1 && totalLength > budget && firstKeptPosition <= lastDroppablePosition) {
     totalLength -= keptEntries[0].messageText.length + MESSAGE_SEPARATOR.length
     keptEntries.shift()
     firstKeptPosition++
   }
 
-  const keptText = keptEntries.map((renderedEntry) => renderedEntry.messageText).join(MESSAGE_SEPARATOR)
-  if (totalLength <= budget) return keptText
-
-  const lastUserEntryPosition = keptEntries.findIndex(
-    (renderedEntry) => renderedEntry.messageIndex === lastUserIndex,
-  )
-  if (lastUserEntryPosition < 0) return keptText.slice(-budget)
-
-  const lastUserText = keptEntries[lastUserEntryPosition].messageText
-  if (lastUserText.length >= budget) return lastUserText
-
-  const prefixEntries = keptEntries.slice(0, lastUserEntryPosition)
-  const userStart = prefixEntries.length ? joinedLengthOf(prefixEntries) + MESSAGE_SEPARATOR.length : 0
-  const userEnd = userStart + lastUserText.length
-  const overflow = totalLength - budget
-  const prefixCut = Math.min(overflow, userStart)
-  const trimmedText = keptText.slice(prefixCut)
-  const remainingOverflow = overflow - prefixCut
-  if (remainingOverflow <= 0) return trimmedText
-  const userEndAfterCut = userEnd - prefixCut
-  return trimmedText.slice(0, Math.max(userEndAfterCut, trimmedText.length - remainingOverflow))
+  return keptEntries.map((renderedEntry) => renderedEntry.messageText).join(MESSAGE_SEPARATOR)
 }
 
 export function buildSystemPrompt({ system = "", tools = [] } = {}) {

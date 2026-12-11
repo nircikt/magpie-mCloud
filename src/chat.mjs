@@ -93,7 +93,7 @@ export async function runTurn(opts) {
   let emptyRetryCount = 0
   const maxRetry = 2
   let droppedChars = 0
-  let previousDialogueLength = Number.POSITIVE_INFINITY
+  let summarySkipped = false
   let billedPromptTokens = 0
   let billedCompletionTokens = 0
 
@@ -105,15 +105,15 @@ export async function runTurn(opts) {
     let headerText = ""
     if (droppedChars > 0) {
       headerReserve = Math.min(HIGHEST_SUMMARY_HEADER, Math.floor(budget / 3))
-      trimmedBudget = Math.max(2000, budget - headerReserve)
+      trimmedBudget = budget - headerReserve
       dialogue = buildDialogue(messages, { budget: trimmedBudget })
       droppedChars = Math.max(0, fullDialogue.length - dialogue.length)
       const prefixIsCleanCut = fullDialogue.endsWith(dialogue)
       const prefixText = prefixIsCleanCut ? fullDialogue.slice(0, droppedChars) : ""
       let summary = ""
-      if (prefixText) {
+      if (prefixText && !summarySkipped) {
         try {
-          summary = await prefixSummary({ authorization, userId, prefixText, signal, fetchImpl })
+          summary = await prefixSummary({ authorization, userId, prefixText, budget: trimmedBudget, signal, fetchImpl })
         } catch (summaryError) {
           if (summaryError?.name === "AbortError" || signal?.aborted) throw summaryError
           summary = ""
@@ -126,9 +126,8 @@ export async function runTurn(opts) {
       dialogue = headerText + dialogue
     }
     const trimmedLength = dialogue.length - headerText.length
-    const dialogueShrank = trimmedLength < previousDialogueLength
+    const dialogueShrank = trimmedLength < fullDialogue.length
     const budgetBinds = trimmedLength <= trimmedBudget
-    previousDialogueLength = trimmedLength
     const promptText = buildSystemPrompt({ system, tools }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
     const { res: upstreamResponse, detachHeadAbort } = await postChat({
       authorization,
@@ -224,8 +223,9 @@ export async function runTurn(opts) {
     billedCompletionTokens += estimateTokens(accumulatedText) + estimateTokens(reasoning)
 
     if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && attempt < maxRetry && budget > 2000) {
-      if (dialogueShrank && budgetBinds) {
+      if (budgetBinds || dialogueShrank) {
         budget = Math.max(2000, Math.floor(budget / 2))
+        summarySkipped = true
         continue
       }
     }

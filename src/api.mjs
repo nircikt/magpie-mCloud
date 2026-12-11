@@ -136,7 +136,7 @@ export async function verifyAuthorization({ authorization, fetchImpl = resolveFe
       return { ok: true, userId, version }
     } catch (verifyError) {
       const verifyStatus = Number(verifyError?.status) || 0
-      if (verifyStatus === 401 || verifyStatus === 403 || verifyStatus === 406) definitiveRejection = true
+      if (verifyStatus === 401 || verifyStatus === 406) definitiveRejection = true
       failureReasons.push(`getUser ${version}: ${String(verifyError?.message || verifyError)}`)
     }
   }
@@ -204,6 +204,9 @@ export async function postChat({
       }),
       headTimeout,
     ])
+  } catch (headError) {
+    signal?.removeEventListener("abort", onCallerAbort)
+    throw headError
   } finally {
     clearTimeout(headTimer)
   }

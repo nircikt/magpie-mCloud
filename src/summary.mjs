@@ -11,8 +11,8 @@ const SUMMARY_MAX_CHARS = 1800
 const sharedState = (globalThis.__magpieMcloudSummaryState ??= new Map())
 const inflightSummaries = (globalThis.__magpieMcloudSummaryInflight ??= new Map())
 
-const cacheKeyOf = (authorization, prefixText) =>
-  `${String(authorization || "")}:${crypto.createHash("sha256").update(prefixText).digest("hex")}`
+const cacheKeyOf = (authorization, prefixText, usableLength) =>
+  `${String(authorization || "")}:${usableLength}:${crypto.createHash("sha256").update(prefixText).digest("hex")}`
 
 function recallSummary(cacheKey) {
   const record = sharedState.get(cacheKey)
@@ -106,18 +106,20 @@ function waitForSharedSummary(sharedTask, signal) {
   })
 }
 
-export async function prefixSummary({ authorization, userId, prefixText, signal, fetchImpl = resolveFetch() } = {}) {
+export async function prefixSummary({ authorization, userId, prefixText, budget, signal, fetchImpl = resolveFetch() } = {}) {
   const sourceText = String(prefixText || "")
   if (!sourceText.trim()) return ""
-  const cacheKey = cacheKeyOf(authorization, sourceText)
+  const instruction =
+    "把下面这段对话历史压缩成不超过 1200 字的要点摘要。必须保留：所有数字、编号、日期、金额、人名、地名、文件名、用户偏好与已做出的决定。只输出摘要正文，不要开场白。\n\n"
+  const requestedLength = Number(budget)
+  const dialogueCeiling = Number.isFinite(requestedLength) && requestedLength > 0 ? Math.min(MAX_BUDGET, requestedLength) : MAX_BUDGET
+  const usableLength = Math.max(500, dialogueCeiling - instruction.length)
+  const cacheKey = cacheKeyOf(authorization, sourceText, usableLength)
   const cached = recallSummary(cacheKey)
   if (cached !== undefined) return cached
   const pendingSummary = inflightSummaries.get(cacheKey)
   if (pendingSummary) return waitForSharedSummary(pendingSummary, signal)
 
-  const instruction =
-    "把下面这段对话历史压缩成不超过 1200 字的要点摘要。必须保留：所有数字、编号、日期、金额、人名、地名、文件名、用户偏好与已做出的决定。只输出摘要正文，不要开场白。\n\n"
-  const usableLength = MAX_BUDGET - instruction.length
   const coveredText = sourceText.slice(-usableLength)
   const dialogue = instruction + coveredText
   const summaryTask = (async () => {
@@ -130,6 +132,10 @@ export async function prefixSummary({ authorization, userId, prefixText, signal,
       return ""
     }
     let summary = summaryText.trim().slice(0, SUMMARY_MAX_CHARS)
+    if (!summary) {
+      storeSummary(cacheKey, "")
+      return ""
+    }
     if (sourceText.length > usableLength) {
       summary += `\n（本摘要仅覆盖被裁前文的后 ${usableLength} 字符，共 ${sourceText.length} 字符，更早内容缺失。）`
     }

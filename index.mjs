@@ -22,7 +22,7 @@ import { budgetForModelInputLimit } from "./src/prompt.mjs"
 import { createQrLoginMethod } from "./src/qr-login.mjs"
 import { createSmsLoginMethod } from "./src/sms-login.mjs"
 import { formatTokens, readTokenBenefit } from "./src/usage.mjs"
-import { ATTACH, dataUrlToBuffer, imageUrlOf, remoteUrlToBuffer, uploadName, uploadToCloud } from "./src/upload.mjs"
+import { ATTACH, contentFingerprintOf, dataUrlToBuffer, imageUrlOf, remoteUrlToBuffer, uploadName, uploadToCloud } from "./src/upload.mjs"
 
 const PROVIDER_SDK = "@ai-sdk/openai-compatible"
 
@@ -63,6 +63,7 @@ async function collectAttachment({ authorization, messages, signal }) {
   const attachmentTypes = new Set()
   const unreadableParts = []
   const unreadableIndexes = new Set()
+  const sentFingerprints = new Set()
 
   const addFileEntry = (fileId, fileName) => {
     if (fileList.length >= MAX_ATTACHMENTS) return
@@ -70,16 +71,19 @@ async function collectAttachment({ authorization, messages, signal }) {
     fileList.push({ fileId, name: fileName })
   }
 
+  const acceptUpload = (contentFingerprint, partIndex, currentPartType) => {
+    if (sentFingerprints.has(contentFingerprint)) return true
+    if (fileList.length < MAX_ATTACHMENTS) return true
+    unreadableParts.push(`${currentPartType}（超过单轮附件上限）`)
+    unreadableIndexes.add(partIndex)
+    return false
+  }
+
   for (const [partIndex, contentPart] of lastUser.content.entries()) {
     const partType = contentPart?.type
     const isAttachmentPart =
       partType === "image_url" || partType === "image" || partType === "file" || partType === "input_file"
     if (!isAttachmentPart) continue
-    if (fileList.length >= MAX_ATTACHMENTS) {
-      unreadableParts.push("超过单轮附件上限的部分")
-      unreadableIndexes.add(partIndex)
-      continue
-    }
     if (partType === "image_url" || partType === "image") {
       const imageUrl = imageUrlOf(contentPart)
       if (!imageUrl) {
@@ -94,6 +98,10 @@ async function collectAttachment({ authorization, messages, signal }) {
           code: CODES.invalidRequest,
         })
       }
+      attachmentTypes.add(ATTACH.image)
+      const imageFingerprint = contentFingerprintOf(imageFile.buffer)
+      if (!acceptUpload(imageFingerprint, partIndex, "一张图片")) continue
+      if (sentFingerprints.has(imageFingerprint)) continue
       const uploadedImage = await uploadToCloud({
         authorization,
         buffer: imageFile.buffer,
@@ -101,8 +109,8 @@ async function collectAttachment({ authorization, messages, signal }) {
         mime: imageFile.mime,
         signal,
       })
+      sentFingerprints.add(imageFingerprint)
       addFileEntry(uploadedImage.fileId, uploadedImage.name)
-      attachmentTypes.add(ATTACH.image)
       continue
     }
     if (contentPart?.type === "file" || contentPart?.type === "input_file") {
@@ -121,6 +129,10 @@ async function collectAttachment({ authorization, messages, signal }) {
           code: CODES.invalidRequest,
         })
       }
+      attachmentTypes.add(ATTACH.document)
+      const documentFingerprint = contentFingerprintOf(documentFile.buffer)
+      if (!acceptUpload(documentFingerprint, partIndex, `文件 ${documentName}`)) continue
+      if (sentFingerprints.has(documentFingerprint)) continue
       const uploadedDocument = await uploadToCloud({
         authorization,
         buffer: documentFile.buffer,
@@ -128,8 +140,8 @@ async function collectAttachment({ authorization, messages, signal }) {
         mime: documentFile.mime,
         signal,
       })
+      sentFingerprints.add(documentFingerprint)
       addFileEntry(uploadedDocument.fileId, uploadedDocument.name)
-      attachmentTypes.add(ATTACH.document)
     }
   }
 

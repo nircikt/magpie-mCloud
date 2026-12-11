@@ -132,9 +132,9 @@ const uploadedFileCache = (globalThis.__magpieMcloudUploadCache ??= new Map())
 const UPLOAD_CACHE_TTL_MS = 6 * 60 * 60 * 1000
 const UPLOAD_CACHE_MAX_ENTRIES = 200
 
-function uploadCacheKeyOf(authorization, contentHash) {
+function uploadCacheKeyOf(authorization, contentHash, fileName) {
   const account = crypto.createHash("sha256").update(String(authorization ?? "")).digest("hex").slice(0, 16)
-  return `${account}:${contentHash}`
+  return `${account}:${contentHash}:${String(fileName ?? "")}`
 }
 
 function rememberUploadedFile(cacheKey, uploadRecord) {
@@ -167,8 +167,12 @@ const MIME_EXTENSIONS = Object.freeze({
   "application/pdf": ".pdf",
 })
 
+export function contentFingerprintOf(fileBuffer) {
+  return crypto.createHash("sha256").update(fileBuffer).digest("hex")
+}
+
 export function uploadName(fileBuffer, originalName = "", mime = "") {
-  const contentHash = crypto.createHash("sha256").update(fileBuffer).digest("hex").slice(0, 12)
+  const contentHash = contentFingerprintOf(fileBuffer).slice(0, 12)
   const extensionMatch = /\.([A-Za-z0-9]{1,8})$/.exec(originalName)
   const extension = extensionMatch ? `.${extensionMatch[1].toLowerCase()}` : MIME_EXTENSIONS[String(mime).split(";")[0].trim()] || ""
   return `ai_${contentHash}${extension}`
@@ -185,9 +189,9 @@ export async function uploadToCloud({
 } = {}) {
   if (!fileBuffer || !fileBuffer.length) throw new Error("要上传的文件是空的")
   const fileSize = fileBuffer.length
-  const contentHash = crypto.createHash("sha256").update(fileBuffer).digest("hex")
+  const contentHash = contentFingerprintOf(fileBuffer)
   const fileName = name || uploadName(fileBuffer, "")
-  const cacheKey = uploadCacheKeyOf(authorization, contentHash)
+  const cacheKey = uploadCacheKeyOf(authorization, contentHash, fileName)
 
   const cachedUpload = recallUploadedFile(cacheKey)
   if (cachedUpload) return { fileId: cachedUpload.fileId, name: cachedUpload.name, size: fileSize, rapid: true }
