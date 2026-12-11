@@ -1,8 +1,8 @@
 import { fetchUserId } from "./api.mjs"
 import { findBrowser, startLoginWindow } from "./cdp-login.mjs"
-import { maskPhone } from "./credential.mjs"
+import { maskPhone, normalizeCredential } from "./credential.mjs"
 
-const QR_SELECTOR = ".qr-show"
+const QR_SELECTOR = "div.qr-show.computer-view"
 const QR_POLL_TIMEOUT_MS = 240_000
 const PANEL_READY_TIMEOUT_MS = 25_000
 const AUTHORIZATION_KEY = "authorization"
@@ -66,6 +66,7 @@ export function createQrLoginMethod({
             for (;;) {
               const panel = await loginWindow.readPanel().catch(() => null)
               if (panel && (panel.phoneInputs > 0 || panel.loginButton > 0)) break
+              if (signal?.aborted) return { type: "failed", error: "登录已取消" }
               if (Date.now() > panelDeadline) {
                 return { type: "failed", error: "登录页没加载出登录面板：登录窗口里检查网络后重试" }
               }
@@ -76,10 +77,12 @@ export function createQrLoginMethod({
             const captured = await loginWindow.waitForCredential({ timeoutMs: QR_POLL_TIMEOUT_MS, verify: verifyCredential, signal })
             if (!captured.ok) return { type: "failed", error: `${captured.reason}。请重新点登录再扫一次。` }
             const maskedAccount = maskPhone(captured.account) || "移动云盘"
+            const credentialExpiresAt = normalizeCredential(captured[AUTHORIZATION_KEY]).credential?.expiresAt || null
             const successRecord = {
               type: "success",
               key: captured[AUTHORIZATION_KEY],
               accountId: maskedAccount,
+              ...(credentialExpiresAt ? { expires: credentialExpiresAt } : {}),
               metadata: { kind: "mcloud-qr", phone: maskedAccount, ...(captured.unverified ? { unverified: true } : {}) },
             }
             if (captured.userId) successRecord.uid = captured.userId

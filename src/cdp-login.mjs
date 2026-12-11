@@ -256,7 +256,12 @@ function connect(url, onEvent) {
     const pendingCalls = new Map()
     let opened = false
     const connectionTimer = setTimeout(() => {
-      if (!opened) rejectConnection(new Error("CDP 连接超时"))
+      if (!opened) {
+        try {
+          websocketClient.close()
+        } catch {}
+        rejectConnection(new Error("CDP 连接超时"))
+      }
     }, 15000)
     const handleMessage = (event) => {
       let message
@@ -313,7 +318,21 @@ function connect(url, onEvent) {
     })
     websocketClient.addEventListener("error", () => {
       clearTimeout(connectionTimer)
-      if (!opened) rejectConnection(new Error("CDP 连接失败"))
+      if (!opened) {
+        try {
+          websocketClient.close()
+        } catch {}
+        rejectConnection(new Error("CDP 连接失败"))
+      }
+    })
+    websocketClient.addEventListener("close", () => {
+      clearTimeout(connectionTimer)
+      for (const pendingCall of pendingCalls.values()) {
+        clearTimeout(pendingCall.callTimer)
+        pendingCall.rejectCall(new Error("CDP 连接已关闭"))
+      }
+      pendingCalls.clear()
+      if (!opened) rejectConnection(new Error("CDP 连接已关闭"))
     })
   })
 }
@@ -372,19 +391,6 @@ async function listPageTargets(port, fetchImpl) {
     return await targetListResponse.json()
   } catch {
     return []
-  }
-}
-
-async function pageTarget(port) {
-  try {
-    const targetListResponse = await fetch(`http://127.0.0.1:${port}/json/list`)
-    const pageTargets = await targetListResponse.json()
-    return (
-      (pageTargets || []).find((pageTargetEntry) => pageTargetEntry.type === "page" && /139\.com/.test(pageTargetEntry.url || "")) ||
-      (pageTargets || []).find((pageTargetEntry) => pageTargetEntry.type === "page")
-    )
-  } catch {
-    return null
   }
 }
 
@@ -541,7 +547,12 @@ export async function startLoginWindow({
     if (browserProcess && !launcherExited) {
       try {
         if (process.platform === "win32" && browserProcess.pid) {
-          spawnFunction("taskkill", ["/PID", String(browserProcess.pid), "/T", "/F"], { stdio: "ignore" })
+          const killProcess = spawnFunction("taskkill", ["/PID", String(browserProcess.pid), "/T", "/F"], { stdio: "ignore" })
+          killProcess.on("error", () => {
+            try {
+              browserProcess.kill("SIGKILL")
+            } catch {}
+          })
         } else {
           browserProcess.kill("SIGKILL")
         }
@@ -599,14 +610,18 @@ export async function startLoginWindow({
     }
     const loginTarget = pickLoginPageTarget(targetList)
     if (!loginTarget?.webSocketDebuggerUrl) return null
+    let nextPageClient = null
     try {
-      const nextPageClient = await connectImpl(loginTarget.webSocketDebuggerUrl, recordPageEvent)
+      nextPageClient = await connectImpl(loginTarget.webSocketDebuggerUrl, recordPageEvent)
       await nextPageClient.call("Runtime.enable")
       await nextPageClient.call("Network.enable")
       pageLevelClient = nextPageClient
       attachedTargetId = loginTarget.id
       return pageLevelClient
     } catch {
+      try {
+        nextPageClient?.close()
+      } catch {}
       return null
     }
   }
@@ -661,7 +676,7 @@ export async function startLoginWindow({
   const closedCredentialClient = () => {
     pageLevelClient?.close()
     pageLevelClient = null
-    browserLevelClient.close()
+    attachedTargetId = ""
   }
 
   return {
@@ -786,7 +801,7 @@ export async function startLoginWindow({
             return unverifiedCredential
           }
           if (rejectedCandidateKeys.has(candidateEntry.key)) continue
-          const verificationResult = await verify(candidateEntry.authorization).catch((verifyError) => ({
+          const verificationResult = await verify(candidateEntry.authorization, signal).catch((verifyError) => ({
             ok: false,
             reason: String(verifyError?.message || verifyError),
           }))

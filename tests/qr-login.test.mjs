@@ -58,7 +58,7 @@ test("扫码登录：开窗口 → 切到二维码 → 等扫码 → 成功记�
   assert.equal(started.opened, true)
   assert.match(started.instructions, /扫码/)
   const successRecord = await started.callback()
-  assert.deepEqual(calls.clicks, [".qr-show"], "必须点二维码入口")
+  assert.deepEqual(calls.clicks, ["div.qr-show.computer-view"], "必须点二维码入口")
   assert.equal(calls.notices.length, 1, "窗口里要贴提示")
   assert.equal(calls.waits, 1)
   assert.equal(successRecord.type, "success")

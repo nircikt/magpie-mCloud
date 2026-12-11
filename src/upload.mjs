@@ -19,7 +19,8 @@ export async function remoteUrlToBuffer(url, { fetchImpl = resolveFetch(), signa
   try {
     const remoteResponse = await fetchImpl(urlText, { signal: timeoutController.signal })
     if (!remoteResponse.ok) {
-      throw new UpstreamError(`附件链接下载失败：HTTP ${remoteResponse.status}`, { status: 502 })
+      const downloadStatus = remoteResponse.status >= 400 && remoteResponse.status < 500 ? 400 : 502
+      throw new UpstreamError(`附件链接下载失败：HTTP ${remoteResponse.status}`, { status: downloadStatus })
     }
     const declaredLength = Number(remoteResponse.headers.get("content-length") || 0)
     if (declaredLength > MAX_REMOTE_ATTACHMENT_BYTES) {
@@ -107,10 +108,20 @@ function recallUploadedFile(cacheKey) {
   return cachedUpload
 }
 
-export function uploadName(fileBuffer, originalName = "") {
+const MIME_EXTENSIONS = Object.freeze({
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "image/bmp": ".bmp",
+  "application/pdf": ".pdf",
+})
+
+export function uploadName(fileBuffer, originalName = "", mime = "") {
   const contentHash = crypto.createHash("sha256").update(fileBuffer).digest("hex").slice(0, 12)
   const extensionMatch = /\.([A-Za-z0-9]{1,8})$/.exec(originalName)
-  const extension = extensionMatch ? `.${extensionMatch[1].toLowerCase()}` : ""
+  const extension = extensionMatch ? `.${extensionMatch[1].toLowerCase()}` : MIME_EXTENSIONS[String(mime).split(";")[0].trim()] || ""
   return `ai_${contentHash}${extension}`
 }
 
@@ -174,6 +185,10 @@ export async function uploadToCloud({
         body: fileBuffer,
         signal: putController.signal,
       })
+      if (!putResponse.ok) {
+        const putErrorText = await putResponse.text().catch(() => "")
+        throw new Error(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`)
+      }
     } catch (putError) {
       if (putController.signal.aborted && !signal?.aborted) {
         throw new UpstreamError(`文件内容上传超时（${uploadTimeoutMs()} 毫秒）`, { status: 504, code: "upstream_timeout" })
@@ -182,10 +197,6 @@ export async function uploadToCloud({
     } finally {
       clearTimeout(putTimer)
       signal?.removeEventListener("abort", onPutOuterAbort)
-    }
-    if (!putResponse.ok) {
-      const putErrorText = await putResponse.text().catch(() => "")
-      throw new Error(`文件内容上传失败：HTTP ${putResponse.status} ${putErrorText.slice(0, 120)}`)
     }
     if (!fileId) fileId = String(uploadPart.fileId || "")
   }

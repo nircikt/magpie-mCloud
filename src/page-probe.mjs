@@ -1,6 +1,6 @@
-export const PHONE_PATTERN = /1[3-9]\d{9}/
+export const PHONE_PATTERN = /(?<!\d)1[3-9]\d{9}(?!\d)/
 export const MASKED_PHONE_PATTERN = /1[3-9]\d{1,3}\*{2,}\d{2,4}/
-export const TOKEN_PATTERN = /^[A-Za-z0-9+/=_.:-]{16,400}$/
+export const TOKEN_PATTERN = /^[A-Za-z0-9+/=_.:|,;-]{16,400}$/
 export const JWT_PATTERN = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
 export const BASIC_TOKEN_PATTERN = /Basic\s+[A-Za-z0-9+/=]{24,}/
 export const CREDENTIAL_BASE64_PATTERN = /^[A-Za-z0-9+/=]{24,300}$/

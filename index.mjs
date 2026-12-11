@@ -1,6 +1,8 @@
 import {
   accountModels,
   accountQueueBusy,
+  beginSameModelTurn,
+  endSameModelTurn,
   ensureModel,
   ensureUserId,
   modelSwitchNeeded,
@@ -68,11 +70,18 @@ async function collectAttachment({ authorization, messages, signal }) {
     if (fileList.length >= MAX_ATTACHMENTS) break
     if (contentPart?.type === "image_url" || contentPart?.type === "image") {
       const imageUrl = imageUrlOf(contentPart)
+      if (!imageUrl) continue
       const imageFile = dataUrlToBuffer(imageUrl) || (await remoteUrlToBuffer(imageUrl, { signal }))
-      if (!imageFile) continue
+      if (!imageFile) {
+        throw Object.assign(new Error("附件图片无法读取：只支持 data: base64 或 http(s) 链接，且内容不能为空"), {
+          status: 400,
+          code: CODES.invalidRequest,
+        })
+      }
       const uploadedImage = await uploadToCloud({
         authorization,
         buffer: imageFile.buffer,
+        name: uploadName(imageFile.buffer, "", imageFile.mime),
         mime: imageFile.mime,
         signal,
       })
@@ -84,12 +93,18 @@ async function collectAttachment({ authorization, messages, signal }) {
       const documentName = contentPart.filename || contentPart.file?.filename || contentPart.name || "file"
       const documentSource =
         contentPart.file?.file_data || contentPart.file_data || contentPart.data || contentPart.file?.data
+      if (!documentSource) continue
       const documentFile = dataUrlToBuffer(documentSource) || (await remoteUrlToBuffer(documentSource, { signal }))
-      if (!documentFile) continue
+      if (!documentFile) {
+        throw Object.assign(new Error("附件文档无法读取：只支持 data: base64 或 http(s) 链接，且内容不能为空"), {
+          status: 400,
+          code: CODES.invalidRequest,
+        })
+      }
       const uploadedDocument = await uploadToCloud({
         authorization,
         buffer: documentFile.buffer,
-        name: uploadName(documentFile.buffer, documentName),
+        name: uploadName(documentFile.buffer, documentName, documentFile.mime),
         mime: documentFile.mime,
         signal,
       })
@@ -132,7 +147,8 @@ async function expiredForReal(credential, signal) {
   const cacheKey = credential.authorization
   const cached = expiryConfirmations.get(cacheKey)
   if (cached && Date.now() - cached.checkedAt < 10 * 60_000) return !cached.alive
-  const verification = await verifyAuthorization({ authorization: cacheKey, signal }).catch(() => ({ ok: false }))
+  const verification = await verifyAuthorization({ authorization: cacheKey, signal }).catch(() => ({ ok: false, definitive: false }))
+  if (!verification.ok && !verification.definitive) return false
   expiryConfirmations.set(cacheKey, { checkedAt: Date.now(), alive: verification.ok })
   return !verification.ok
 }
@@ -146,8 +162,8 @@ function expiredResponse(credential) {
   )
 }
 
-async function verifyCredential(authorization) {
-  const verification = await verifyAuthorization({ authorization })
+async function verifyCredential(authorization, signal) {
+  const verification = await verifyAuthorization({ authorization, signal })
   if (verification.ok) return { ok: true, userId: verification.userId }
   return { ok: false, reason: verification.reason || "令牌没通过校验" }
 }
@@ -269,7 +285,7 @@ export const LingxiPlugin = async (_input, options) => {
               instructions:
                 "点「继续」后插件会打开一个专门的登录窗口：在里面用短信、扫码或密码登录云盘（滑块验证码要拖一下）。" +
                 "登录成功后插件自动取令牌并关掉窗口，不用再点一次。这个窗口是临时的。",
-              async callback() {
+              async callback({ signal } = {}) {
                 let loginSession
                 try {
                   loginSession = await startLoginWindow({ url: LOGIN_PAGE })
@@ -281,7 +297,7 @@ export const LingxiPlugin = async (_input, options) => {
                   await loginSession
                     .showNotice("这是插件开的临时登录窗口：登录完成后插件会自动取令牌并关掉本窗口。")
                     .catch(() => null)
-                  const captured = await loginSession.waitForCredential({ verify: verifyCredential })
+                  const captured = await loginSession.waitForCredential({ verify: verifyCredential, signal })
                   if (captured.ok) {
                     return successFrom({
                       authorization: captured.authorization,
@@ -351,7 +367,7 @@ export const LingxiPlugin = async (_input, options) => {
             const credentialState = credentialOf(await getAuth())
             if (!credentialState.ok) return credentialState.response
             const credential = credentialState.credential
-            if (await expiredForReal(credential)) return expiredResponse(credential)
+            if (await expiredForReal(credential, init?.signal)) return expiredResponse(credential)
 
             if (/\/models$/.test(pathname)) {
               try {
@@ -397,10 +413,12 @@ export const LingxiPlugin = async (_input, options) => {
 
             const abortController = new AbortController()
             const outerSignal = init?.signal ?? (reqInput instanceof Request ? reqInput.signal : undefined)
+            const onOuterAbort = () => abortController.abort()
             if (outerSignal) {
               if (outerSignal.aborted) abortController.abort()
-              else outerSignal.addEventListener("abort", () => abortController.abort(), { once: true })
+              else outerSignal.addEventListener("abort", onOuterAbort, { once: true })
             }
+            const releaseOuterAbort = () => outerSignal?.removeEventListener?.("abort", onOuterAbort)
 
             let userId
             let resolvedModelType = ""
@@ -414,6 +432,7 @@ export const LingxiPlugin = async (_input, options) => {
                 })
               }
             } catch (errorObject) {
+              releaseOuterAbort()
               return errorResponse(errorObject)
             }
 
@@ -425,6 +444,7 @@ export const LingxiPlugin = async (_input, options) => {
                 signal: abortController.signal,
               })
             } catch (attachmentError) {
+              releaseOuterAbort()
               return attachmentFailure(attachmentError)
             }
 
@@ -459,17 +479,22 @@ export const LingxiPlugin = async (_input, options) => {
               })
             }
 
-            const callTurn = (hooks) =>
-              modelSwitchNeeded({ authorization: credential.authorization, modelType: resolvedModelType }) ||
-              accountQueueBusy(credential.authorization)
-                ? runAccountExclusive(credential.authorization, () => executeTurn(hooks))
-                : executeTurn(hooks)
+            const callTurn = (hooks) => {
+              if (
+                modelSwitchNeeded({ authorization: credential.authorization, modelType: resolvedModelType }) ||
+                accountQueueBusy(credential.authorization)
+              ) {
+                return runAccountExclusive(credential.authorization, () => executeTurn(hooks))
+              }
+              beginSameModelTurn(credential.authorization)
+              return executeTurn(hooks).finally(() => endSameModelTurn(credential.authorization))
+            }
 
             if (!wantsStream) {
               try {
                 const turnResult = await callTurn({})
                 if (turnResult.error) return turnErrorResponse(turnResult)
-                if (turnResult.card && !turnResult.text) {
+                if (turnResult.card && !String(turnResult.text || "").trim()) {
                   return jsonError(
                     400,
                     "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
@@ -508,6 +533,8 @@ export const LingxiPlugin = async (_input, options) => {
                 })
               } catch (errorObject) {
                 return errorResponse(errorObject)
+              } finally {
+                releaseOuterAbort()
               }
             }
 
@@ -565,18 +592,23 @@ export const LingxiPlugin = async (_input, options) => {
             )
             await preflight
             if (turnDone) {
-              if (turnOutcome.error) return errorResponse(turnOutcome.error)
               const earlyResult = turnOutcome.result
-              if (earlyResult.error) return turnErrorResponse(earlyResult)
-              if (earlyResult.card && !earlyResult.text) {
-                return jsonError(
-                  400,
-                  "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
-                  CODES.invalidRequest,
-                )
-              }
-              if (!String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length) {
-                return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent)
+              const earlyResponse = turnOutcome.error
+                ? errorResponse(turnOutcome.error)
+                : earlyResult.error
+                  ? turnErrorResponse(earlyResult)
+                  : earlyResult.card && !String(earlyResult.text || "").trim()
+                    ? jsonError(
+                        400,
+                        "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
+                        CODES.invalidRequest,
+                      )
+                    : !String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length
+                      ? jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent)
+                      : null
+              if (earlyResponse) {
+                releaseOuterAbort()
+                return earlyResponse
               }
             }
             let closed = false
@@ -666,12 +698,14 @@ export const LingxiPlugin = async (_input, options) => {
                 }
                 writeText("data: [DONE]\n\n")
                 closed = true
+                releaseOuterAbort()
                 try {
                   streamController.close()
                 } catch {}
               },
               cancel() {
                 closed = true
+                releaseOuterAbort()
                 abortController.abort()
               },
             })

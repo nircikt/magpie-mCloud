@@ -62,7 +62,7 @@ export function normalizeCredential(rawInput) {
   if (textParts.length >= 3) {
     const [prefix, account, ...rest] = textParts
     if (/^1[3-9]\d{9}$/.test(account.trim())) {
-      const normalizedPrefix = ALLOWED_PREFIXES.has(prefix.trim().toLowerCase()) ? prefix.trim().toLowerCase() : "mobile"
+      const normalizedPrefix = prefix.trim().toLowerCase() || "mobile"
       const token = rest.join(":").trim()
       if (token) {
         const plainCredential = {
@@ -106,7 +106,7 @@ export function isExpired(credential) {
 }
 
 export function maskPhone(value) {
-  const phoneMatch = /1[3-9]\d{9}/.exec(String(value || "").replace(/[\s-]/g, ""))
+  const phoneMatch = /(?<!\d)1[3-9]\d{9}(?!\d)/.exec(String(value || "").replace(/[\s-]/g, "").replace(/^\+?86/, ""))
   if (!phoneMatch) return ""
   const phoneDigits = phoneMatch[0]
   return `${phoneDigits.slice(0, 3)}****${phoneDigits.slice(7)}`

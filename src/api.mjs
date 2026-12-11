@@ -40,12 +40,13 @@ export function requestHeaders({ authorization, version = "v1", accept = "applic
 }
 
 export class UpstreamError extends Error {
-  constructor(message, { status = 502, code = "", body = "" } = {}) {
+  constructor(message, { status = 502, code = "", body = "", retryAfter = "" } = {}) {
     super(message)
     this.name = "UpstreamError"
     this.status = status
     this.code = code
     this.body = body
+    this.retryAfter = retryAfter
   }
 }
 
@@ -85,6 +86,7 @@ export async function postJson(url, { authorization, body, version = "v2", fetch
       status: httpResponse.status,
       code: String(parsedJson?.code || ""),
       body: responseText.slice(0, 2000),
+      retryAfter: httpResponse.headers?.get?.("retry-after") || "",
     })
   }
   return parsedJson
@@ -110,6 +112,7 @@ export async function fetchUserId({ authorization, fetchImpl = resolveFetch(), s
 
 export async function verifyAuthorization({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const failureReasons = []
+  let definitiveRejection = false
   for (const version of ["v1", "v2"]) {
     try {
       const userPayload = await postJson(`${userBase()}/user/getUser`, {
@@ -122,10 +125,12 @@ export async function verifyAuthorization({ authorization, fetchImpl = resolveFe
       const userId = String(userPayload?.data?.userDomainId || userPayload?.data?.userId || "")
       return { ok: true, userId, version }
     } catch (verifyError) {
+      const verifyStatus = Number(verifyError?.status) || 0
+      if (verifyStatus === 401 || verifyStatus === 403 || verifyStatus === 406) definitiveRejection = true
       failureReasons.push(`getUser ${version}: ${String(verifyError?.message || verifyError)}`)
     }
   }
-  return { ok: false, reason: failureReasons.join(" | ") }
+  return { ok: false, reason: failureReasons.join(" | "), definitive: definitiveRejection }
 }
 
 export async function postChat({

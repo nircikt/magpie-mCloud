@@ -62,6 +62,7 @@ export async function errorFromResponse(upstreamResponse) {
     status: upstreamResponse.status,
     code: String(errorBodyJson?.code || ""),
     body: errorBodyText.slice(0, 2000),
+    retryAfter: upstreamResponse.headers?.get?.("retry-after") || "",
   })
 }
 
@@ -94,8 +95,17 @@ export async function runTurn(opts) {
     let dialogue = buildDialogue(messages, { budget })
     droppedChars = Math.max(0, fullDialogue.length - dialogue.length)
     if (droppedChars > 0) {
-      const prefixText = fullDialogue.slice(0, droppedChars)
-      const summary = await prefixSummary({ authorization, userId, prefixText, signal, fetchImpl }).catch(() => "")
+      const prefixIsCleanCut = fullDialogue.endsWith(dialogue)
+      const prefixText = prefixIsCleanCut ? fullDialogue.slice(0, droppedChars) : ""
+      let summary = ""
+      if (prefixText) {
+        try {
+          summary = await prefixSummary({ authorization, userId, prefixText, signal, fetchImpl })
+        } catch (summaryError) {
+          if (summaryError?.name === "AbortError" || signal?.aborted) throw summaryError
+          summary = ""
+        }
+      }
       dialogue =
         (summary
           ? `【前文摘要：更早对话历史的压缩要点，视为已知背景】\n${summary}\n\n`
@@ -188,8 +198,11 @@ export async function runTurn(opts) {
     })
 
     if (error && code === OVER_LIMIT_CODE && !emitted && !reasoning.trim() && attempt < maxRetry && budget > 2000) {
-      budget = Math.max(2000, Math.floor(budget / 2))
-      continue
+      const currentRawLength = buildDialogue(messages, { budget }).length
+      if (currentRawLength <= budget) {
+        budget = Math.max(2000, Math.floor(budget / 2))
+        continue
+      }
     }
 
     const flushedTail = splitter.flush()

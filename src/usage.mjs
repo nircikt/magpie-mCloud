@@ -31,9 +31,9 @@ export async function readTokenBenefit({ authorization, userId, fetchImpl = reso
     : Array.isArray(benefitResponse?.userAvailableBenefitList)
       ? benefitResponse.userAvailableBenefitList
       : []
-  const matchingBenefit =
-    benefitItems.find((benefitItem) => String(benefitItem?.benefitNo || benefitItem?.benefitCode || "") === TOKEN_BENEFIT_NO) ||
-    benefitItems[0]
+  const matchingBenefit = benefitItems.find(
+    (benefitItem) => String(benefitItem?.benefitNo || benefitItem?.benefitCode || "") === TOKEN_BENEFIT_NO,
+  )
   if (!matchingBenefit) throw new Error("权益接口没返回 RHR135 这一项")
 
   const granted = Number(matchingBenefit.benefitValue) || 0

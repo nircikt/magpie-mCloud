@@ -8,6 +8,8 @@ const sharedState = (globalThis.__magpieMcloudAccountState ??= {
   configCache: new Map(),
   lastModelType: new Map(),
   accountQueues: new Map(),
+  activeReaders: new Map(),
+  readerWaiters: new Map(),
 })
 const userIdCache = sharedState.userIdCache
 const configCache = sharedState.configCache
@@ -96,10 +98,45 @@ export function accountQueueBusy(authorization) {
   return accountQueues.has(cacheKeyOf(authorization))
 }
 
+const activeReaders = sharedState.activeReaders
+const readerWaiters = sharedState.readerWaiters
+
+export function beginSameModelTurn(authorization) {
+  const queueKey = cacheKeyOf(authorization)
+  activeReaders.set(queueKey, (activeReaders.get(queueKey) || 0) + 1)
+}
+
+export function endSameModelTurn(authorization) {
+  const queueKey = cacheKeyOf(authorization)
+  const remainingReaders = (activeReaders.get(queueKey) || 0) - 1
+  if (remainingReaders > 0) {
+    activeReaders.set(queueKey, remainingReaders)
+    return
+  }
+  activeReaders.delete(queueKey)
+  const waiters = readerWaiters.get(queueKey) || []
+  readerWaiters.delete(queueKey)
+  for (const resolveDrained of waiters) resolveDrained()
+}
+
+function waitForReadersDrained(authorization) {
+  const queueKey = cacheKeyOf(authorization)
+  if (!activeReaders.get(queueKey)) return Promise.resolve()
+  return new Promise((resolveDrained) => {
+    const waiters = readerWaiters.get(queueKey) || []
+    waiters.push(resolveDrained)
+    readerWaiters.set(queueKey, waiters)
+  })
+}
+
 export function runAccountExclusive(authorization, task) {
   const queueKey = cacheKeyOf(authorization)
   const previousTask = accountQueues.get(queueKey) || Promise.resolve()
-  const nextTask = previousTask.then(task, task)
+  const guardedTask = async () => {
+    await waitForReadersDrained(authorization)
+    return task()
+  }
+  const nextTask = previousTask.then(guardedTask, guardedTask)
   const settledTask = nextTask.then(
     () => {},
     () => {},

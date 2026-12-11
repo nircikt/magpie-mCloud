@@ -63,7 +63,7 @@ export function createMarkerSplitter({ enabled = true } = {}) {
       }
       let safeEnd = markerIndex >= 0 ? markerIndex : fullText.length
       if (markerIndex < 0) {
-        for (let prefixLength = 1; prefixLength <= Math.min(MARKER_OPEN.length - 1, safeEnd); prefixLength++) {
+        for (let prefixLength = 1; prefixLength <= Math.min(Math.max(MARKER_OPEN.length, "<tool_calls>".length) - 1, safeEnd); prefixLength++) {
           if (isMarkerPrefix(fullText.slice(safeEnd - prefixLength))) {
             safeEnd -= prefixLength
             break
@@ -133,7 +133,7 @@ export function extractToolCalls(text, tools) {
     }
     if (consumedEnd >= 0) consumedRanges.push([openMatch.index, consumedEnd])
     if (!parsedCall || typeof parsedCall !== "object") {
-      rejected.push(markerBody.slice(0, 120))
+      rejected.push(markerBody.slice(0, 120) || strippedText.slice(openMatch.index, openMatch.index + 120))
       continue
     }
     const toolName = String(parsedCall.name || parsedCall.tool || parsedCall.function?.name || "")
@@ -190,7 +190,12 @@ export function validateArguments(argsJson, tools, name) {
     if (argumentObject[requiredKey] === undefined) return `缺少必填参数 ${requiredKey}`
   }
   for (const [propertyKey, propertySchema] of Object.entries(parameterSchema.properties || {})) {
-    if (argumentObject[propertyKey] === undefined || !propertySchema || !propertySchema.type) continue
+    if (argumentObject[propertyKey] === undefined || !propertySchema) continue
+    if (!propertySchema.type) {
+      if (Array.isArray(propertySchema.enum) && !propertySchema.enum.includes(argumentObject[propertyKey]))
+        return `参数 ${propertyKey} 只能是 ${propertySchema.enum.join(" / ")} 之一`
+      continue
+    }
     const declaredTypes = Array.isArray(propertySchema.type)
       ? propertySchema.type.map((typeEntry) => String(typeEntry))
       : [String(propertySchema.type)]
