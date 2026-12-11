@@ -33,12 +33,14 @@ function basicPayloadCandidates(text) {
     const basicMatch = /\bBasic[ \t]*([A-Za-z0-9+/=][A-Za-z0-9+/= \t]*)/i.exec(lineList[lineIndex])
     if (!basicMatch) continue
     const headPayload = basicMatch[1].replace(/[ \t]+/g, "")
+    const contiguousPayload = basicMatch[1].split(/[ \t]/)[0]
     let joinedPayload = headPayload
     for (let nextIndex = lineIndex + 1; nextIndex < lineList.length; nextIndex++) {
       const nextLine = lineList[nextIndex].trim()
       if (!/^[A-Za-z0-9+/=]+$/.test(nextLine)) break
       joinedPayload += nextLine
     }
+    if (contiguousPayload.length >= 16) candidates.push(contiguousPayload)
     if (headPayload.length >= 16) candidates.push(headPayload)
     if (joinedPayload !== headPayload && joinedPayload.length >= 16) candidates.push(joinedPayload)
   }
@@ -49,6 +51,7 @@ function decodeBasicPayload(basicPayload) {
   if (!basicPayload || basicPayload.length < 16) return null
   const paddedPayload = basicPayload + "=".repeat((4 - (basicPayload.length % 4)) % 4)
   const decodedValue = base64Decode(paddedPayload)
+  if (base64Encode(decodedValue).replace(/=+$/, "") !== paddedPayload.replace(/=+$/, "")) return null
   const parts = decodedValue.split(":")
   if (parts.length < 3) return null
   const [prefix, account, ...rest] = parts

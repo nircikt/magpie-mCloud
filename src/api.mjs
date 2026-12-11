@@ -141,7 +141,7 @@ export async function fetchUserId({ authorization, fetchImpl = resolveFetch(), s
 }
 
 const AUTH_REJECTION_TEXT = /鉴权失败|认证失败|未授权|unauthor|token.{0,6}(无效|失效|过期)|令牌.{0,6}(无效|失效|过期)|重新登录/i
-const MODEL_REJECTION_TEXT = /模型.{0,12}(不支持|不可用|不存在|无权|未开通)|model.{0,12}(not found|not supported|unavailable|unauthorized)/i
+export const MODEL_REJECTION_TEXT = /模型.{0,12}(不支持|不可用|不存在|无权|未开通|白名单)|model.{0,12}(not found|not supported|unavailable|unauthorized)|白名单/i
 
 export function isDefinitiveAuthRejection({ status, code, message } = {}) {
   if (String(code || "") === "01000002") return true

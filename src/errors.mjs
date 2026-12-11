@@ -1,4 +1,4 @@
-import { isDefinitiveAuthRejection } from "./api.mjs"
+import { isDefinitiveAuthRejection, MODEL_REJECTION_TEXT } from "./api.mjs"
 import { AUTH_CODE, MODEL_UNAVAILABLE_CODE, OVER_LIMIT_CODE } from "./protocol.mjs"
 
 export const CODES = Object.freeze({
@@ -27,7 +27,7 @@ const UPSTREAM = Object.freeze({
 })
 
 const OVER_LIMIT_TEXT = /超.{0,4}最大字符限制|超过.{0,4}字符限制|文本输入内容已超|exceed.{0,24}(max|maximum).{0,24}(char|length|token)/i
-const MODEL_TEXT = /模型.{0,12}(不存在|不可用|未开通|不支持|无权)|model.{0,12}(not found|unavailable|not supported)|白名单/i
+const MODEL_TEXT = MODEL_REJECTION_TEXT
 const IMAGE_TEXT = /图片格式不支持|图片.{0,6}(不支持|无法处理|过小|太小|分辨率.{0,6}(过小|太低|过低))|分辨率.{0,6}(过小|太低|过低)|unsupported image/i
 const CARD_TEXT = /功能推荐卡片|推荐以下功能|为您推荐|为你推荐/
 const QUOTA_TEXT = /(额度|权益|token).{0,10}(不足|用完|耗尽|已用尽|已耗尽)|insufficient.{0,12}(quota|credit|balance)|quota.{0,12}(exceeded|exhausted)|余额不足/i

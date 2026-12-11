@@ -1,3 +1,13 @@
+## 0.4.6 — 2026-12-11
+
+第十六轮全面自检：两路独立只读审计（round15 新代码与 OpenAI 面边界、prompt/tools/summary/credential/account 核心模块）确认 4 个 bug，全部修复。新增 10 条回归测试（audit16），全套 364 条通过，tools/check 全绿。worktree 改、测绿后 ff-only 合回 master。
+
+- **retrieve 畸形百分号不再裸抛 URIError**。第十五轮 `GET /v1/models/{id}` 的 `decodeURIComponent` 落在 try 外，`/models/%`、`/models/%ZZ` 直接抛 URIError 穿透 loader（宿主侧 500）。现在 decode 包进独立 try/catch，非法编码回 400 `invalid_request` + kept。
+- **模型级 401 文案不再打死整账号**。守卫正则 `MODEL_REJECTION_TEXT` 缺 `白名单`，裸 401「该模型不在白名单内」被误判确定过期 → 401 session_expired 且省 kept；映射正则 `MODEL_TEXT` 缺英文 `unauthorized`，模型级 401/406 落通用 upstream_error。根治：两处合并为单一共享常量（api.mjs 导出、errors.mjs 复用），守卫豁免集 == 404 映射集，补 `白名单` 与 `unauthorized`。模型级文案统一回 404 model_not_found + kept；真鉴权过期与 406+01000002 仍 401（回归守住）。
+- **粘贴令牌尾随字母词不再污染 authorization**。`basicPayloadCandidates` 字符类含空格，贪婪吞掉 Basic 载荷后同一行的纯字母词（hello/123/token），去空格拼进载荷再补 =，存坏的 Authorization（上游 401/406、缓存键碎裂）。修复：`decodeBasicPayload` 加 base64 往返校验（重编码须等于原载荷，忽略尾部 padding），并新增「Basic 后到首个空白」的连续候选优先取干净载荷。合法令牌带尾随词现在被接受且 authorization 干净；跨行续接、无 padding、大写前缀等回归守住。
+- **排队中的排他任务对 abort 即时响应**。`runAccountExclusive` 把 abort 检查放在排在 previousTask 之后的 guardedTask 里，取消排队请求要等前序整轮跑完才 reject（延迟≈前序一轮）。修复：等前序时并入 abort 竞速，caller 侧即时 reject；队列尾仍系于 previousSettled，保证前序未结束时后续任务不抢先，排他性不破。
+
+审计另确认：retrieve 尾斜杠/空 id→501+kept、query 剥离、列表与 retrieve 正则互不干扰；finish_reason 截断+rejected 不被 400 抢先、流式早退不漏 length；head 档位 caller abort 清定时器、晚到 body cancel；usage 空读不毒化缓存（守卫 tokenWindow）；prompt 代理对零孤立、tools 跨 delta 零泄漏、summary 失败显式省略+单飞、account begin/end throw 零泄漏——均通过，非 bug。钉死设计与 unverified 项（上游是否真吐白名单/unauthorized 文案、SMS/QR 真机、心跳帧形状等）按设计保留。
 ## 0.4.5 — 2026-12-11
 
 第十五轮功能完善：把第十四轮盘点的可完善项落地，按 dsh-plugin-dev 契约与 battle-tested 清单复核。新增 7 条回归测试（audit15），全套 354 条通过，tools/check 全绿。在 worktree 改、测绿后 ff-only 合回 master。

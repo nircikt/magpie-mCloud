@@ -230,16 +230,34 @@ export function runAccountExclusive(authorization, task, signal) {
   const queueKey = cacheKeyOf(authorization)
   const previousTask = accountQueues.get(queueKey) || Promise.resolve()
   const cancelledError = () => Object.assign(new Error("请求已取消"), { name: "AbortError" })
+  const previousSettled = previousTask.then(
+    () => {},
+    () => {},
+  )
+  const waitForPrevious = () => {
+    if (!signal) return previousSettled
+    return new Promise((resolveWait, rejectWait) => {
+      const onAbort = () => rejectWait(cancelledError())
+      if (signal.aborted) return onAbort()
+      signal.addEventListener("abort", onAbort, { once: true })
+      previousSettled.then(() => {
+        signal.removeEventListener("abort", onAbort)
+        resolveWait()
+      })
+    })
+  }
   const guardedTask = async () => {
     if (signal?.aborted) throw cancelledError()
     await waitForReadersDrained(authorization, signal)
     if (signal?.aborted) throw cancelledError()
     return task()
   }
-  const nextTask = previousTask.then(guardedTask, guardedTask)
-  const settledTask = nextTask.then(
-    () => {},
-    () => {},
+  const nextTask = waitForPrevious().then(guardedTask, guardedTask)
+  const settledTask = previousSettled.then(() =>
+    nextTask.then(
+      () => {},
+      () => {},
+    ),
   )
   accountQueues.set(queueKey, settledTask)
   settledTask.then(() => {

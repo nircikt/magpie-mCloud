@@ -502,7 +502,12 @@ export const LingxiPlugin = async (_input, options) => {
 
             const modelRetrieveMatch = pathname.match(/\/models\/([^/]+)$/)
             if (modelRetrieveMatch) {
-              const requestedModelId = decodeURIComponent(modelRetrieveMatch[1])
+              let requestedModelId
+              try {
+                requestedModelId = decodeURIComponent(modelRetrieveMatch[1])
+              } catch {
+                return jsonError(400, "模型 id 含非法百分号转义：用正确的模型 id 再试", CODES.invalidRequest, "invalid_request", KEPT_HEADER)
+              }
               try {
                 const models = await accountModels({ authorization: credential.authorization, signal: init?.signal })
                 const matchingModel = models.find((accountModel) => accountModel.code === requestedModelId)
