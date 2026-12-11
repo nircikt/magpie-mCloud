@@ -299,6 +299,13 @@ async function modelSupportsThinking({ authorization, modelType, signal }) {
   return matchingModel ? matchingModel.thinking !== false : true
 }
 
+async function modelSupportsSearch({ authorization, modelType, signal }) {
+  if (!modelType) return true
+  const catalog = await accountModels({ authorization, signal }).catch(() => [])
+  const matchingModel = catalog.find((modelEntry) => modelEntry.code === modelType)
+  return matchingModel ? matchingModel.search !== false : true
+}
+
 function fallbackCatalog(reason) {
   const catalog = fallbackModels()
   try {
@@ -584,7 +591,10 @@ export const LingxiPlugin = async (_input, options) => {
                 tools,
                 attachment,
                 system: (parsedBody.messages || [])
-                  .filter((messageEntry) => messageEntry?.role === "system")
+                  .filter(
+                    (messageEntry) =>
+                      messageEntry?.role === "system" || messageEntry?.role === "developer",
+                  )
                   .map((messageEntry) => contentToText(messageEntry.content))
                   .join("\n\n"),
                 thinking:
@@ -594,7 +604,13 @@ export const LingxiPlugin = async (_input, options) => {
                     modelType: resolvedModelType,
                     signal: abortController.signal,
                   })),
-                webSearch: webSearchEnabled({ body: parsedBody }),
+                webSearch:
+                  webSearchEnabled({ body: parsedBody }) &&
+                  (await modelSupportsSearch({
+                    authorization: credential.authorization,
+                    modelType: resolvedModelType,
+                    signal: abortController.signal,
+                  })),
                 budget: budgetForModelInputLimit(
                   cachedModelInputLimit({ authorization: credential.authorization, modelType: resolvedModelType }),
                 ),
@@ -618,7 +634,7 @@ export const LingxiPlugin = async (_input, options) => {
               try {
                 const turnResult = await callTurn({})
                 if (turnResult.error) return turnErrorResponse(turnResult)
-                if (turnResult.rejected?.length) {
+                if (turnResult.rejected?.length && turnResult.code !== "upstream_truncated") {
                   return jsonError(
                     400,
                     `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
@@ -728,7 +744,7 @@ export const LingxiPlugin = async (_input, options) => {
                 ? errorResponse(turnOutcome.error)
                 : earlyResult.error
                   ? turnErrorResponse(earlyResult)
-                  : earlyResult.rejected?.length
+                  : earlyResult.rejected?.length && earlyResult.code !== "upstream_truncated"
                     ? jsonError(
                         400,
                         `模型调了客户端没有声明的工具：${earlyResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
@@ -781,7 +797,7 @@ export const LingxiPlugin = async (_input, options) => {
                       error: { message: turnResult.error },
                     }))
                     send(errorPayload)
-                  } else if (turnResult.rejected?.length) {
+                  } else if (turnResult.rejected?.length && turnResult.code !== "upstream_truncated") {
                     const rejectedPayload = await jsonError(
                       400,
                       `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,

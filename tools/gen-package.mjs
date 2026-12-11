@@ -7,7 +7,7 @@ const { ICON: iconDataUri } = await import(pathToFileURL(path.join(REPOSITORY_RO
 
 const packageManifest = {
   name: "magpie-mCloud",
-  version: "0.3.9",
+  version: "0.4.0",
   description:
     "magpie provider for 中国移动云盘「灵犀」AI：手机号+短信、浏览器、粘贴令牌三条登录路；流式对话、深度思考/联网开关、工具调用（提示词约定 + 标准 tool_calls）。",
   type: "module",

@@ -45,10 +45,12 @@ export function retryAfterSeconds(headerValue) {
     const numericSeconds = Number(rawText)
     return Number.isFinite(numericSeconds) ? Math.min(Math.max(0, Math.ceil(numericSeconds)), RETRY_AFTER_CAP_SECONDS) : RETRY_AFTER_DEFAULT_SECONDS
   }
-  const dateMs = Date.parse(rawText)
-  if (Number.isFinite(dateMs)) {
-    const deltaSeconds = Math.ceil((dateMs - Date.now()) / 1000)
-    return Math.min(Math.max(0, deltaSeconds), RETRY_AFTER_CAP_SECONDS)
+  if (/[A-Za-z]{3}/.test(rawText)) {
+    const dateMs = Date.parse(rawText)
+    if (Number.isFinite(dateMs)) {
+      const deltaSeconds = Math.ceil((dateMs - Date.now()) / 1000)
+      return Math.min(Math.max(0, deltaSeconds), RETRY_AFTER_CAP_SECONDS)
+    }
   }
   return RETRY_AFTER_DEFAULT_SECONDS
 }
@@ -91,7 +93,7 @@ export function errorResponse(err) {
   const errorCode = String(err?.code ?? "")
 
   if (isAbort(err, message)) {
-    return jsonError(499, message || "请求已取消", CODES.requestCancelled, "request_cancelled")
+    return jsonError(499, message || "请求已取消", CODES.requestCancelled, "request_cancelled", KEPT_HEADER)
   }
   if (errorCode === UPSTREAM.auth || httpStatus === 401 || (httpStatus === 406 && AUTH_TEXT.test(message))) {
     return jsonError(
@@ -106,6 +108,8 @@ export function errorResponse(err) {
       400,
       `${message || "输入太长了"}（单轮上限是账号级动态值，插件已自动缩预算重试过；缩短历史或换一段更短的内容）`,
       CODES.contextLengthExceeded,
+      undefined,
+      KEPT_HEADER,
     )
   }
   if (httpStatus === 403) return jsonError(403, message || "当前账号无权使用这个模型", CODES.forbidden, "permission_error", KEPT_HEADER)
@@ -113,10 +117,10 @@ export function errorResponse(err) {
     return jsonError(404, message || "这个模型当前账号用不了：换一个模型再试", CODES.modelNotFound, "model_not_found", KEPT_HEADER)
   }
   if (CARD_TEXT.test(message)) {
-    return jsonError(400, message, CODES.invalidRequest)
+    return jsonError(400, message, CODES.invalidRequest, undefined, KEPT_HEADER)
   }
   if (IMAGE_TEXT.test(message)) {
-    return jsonError(400, message || "这张图片上游处理不了：换一张再试", CODES.invalidRequest)
+    return jsonError(400, message || "这张图片上游处理不了：换一张再试", CODES.invalidRequest, undefined, KEPT_HEADER)
   }
   if (QUOTA_TEXT.test(message)) {
     return jsonError(
@@ -128,15 +132,15 @@ export function errorResponse(err) {
     )
   }
   if (httpStatus === 402) return jsonError(402, message, CODES.insufficientQuota, "insufficient_quota", KEPT_HEADER)
-  if (httpStatus === 413) return jsonError(413, message || "请求体过大", CODES.invalidRequest)
+  if (httpStatus === 413) return jsonError(413, message || "请求体过大", CODES.invalidRequest, undefined, KEPT_HEADER)
   if (httpStatus === 429) {
     const retryAfter = String(retryAfterSeconds(err?.retryAfter))
     return jsonError(429, message || "上游限流：稍后再试或换一个账号", CODES.rateLimited, "rate_limited", { "Retry-After": retryAfter, ...KEPT_HEADER })
   }
-  if (httpStatus === 501) return jsonError(501, message, CODES.notImplemented, "not_implemented")
+  if (httpStatus === 501) return jsonError(501, message, CODES.notImplemented, "not_implemented", KEPT_HEADER)
   if (httpStatus === 503) return jsonError(503, message, CODES.upstreamUnavailable, undefined, KEPT_HEADER)
   if (httpStatus === 504) return jsonError(504, message, CODES.upstreamTimeout, undefined, KEPT_HEADER)
-  if (httpStatus === 400) return jsonError(400, message, CODES.invalidRequest)
+  if (httpStatus === 400) return jsonError(400, message, CODES.invalidRequest, undefined, KEPT_HEADER)
   if (NETWORK_TEXT.test(message)) {
     return jsonError(503, message || "上游网络不通：稍后再试", CODES.upstreamUnavailable, undefined, KEPT_HEADER)
   }

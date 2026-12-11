@@ -1,5 +1,3 @@
-const BASIC_RE = /Basic\s+([A-Za-z0-9+/=]{16,})/i
-
 const ALLOWED_PREFIXES = new Set(["mobile", "pc"])
 
 function base64Encode(text) {
@@ -8,7 +6,8 @@ function base64Encode(text) {
 
 function base64Decode(text) {
   try {
-    return Buffer.from(text, "base64").toString("utf8")
+    const decodedText = Buffer.from(text, "base64").toString("utf8")
+    return decodedText.includes("\uFFFD") ? "" : decodedText
   } catch {
     return ""
   }
@@ -27,16 +26,31 @@ function expiryFromToken(token) {
   return null
 }
 
-export function parseBasic(value) {
-  const basicMatch = BASIC_RE.exec(String(value || ""))
-  if (!basicMatch) return null
-  const basicPayload = basicMatch[1].trim()
+function basicPayloadCandidates(text) {
+  const lineList = String(text || "").split(/\r?\n/)
+  for (let lineIndex = 0; lineIndex < lineList.length; lineIndex++) {
+    const basicMatch = /Basic[ \t]*([A-Za-z0-9+/= \t]+)/i.exec(lineList[lineIndex])
+    if (!basicMatch) continue
+    const headPayload = basicMatch[1].replace(/[ \t]+/g, "")
+    let joinedPayload = headPayload
+    for (let nextIndex = lineIndex + 1; nextIndex < lineList.length; nextIndex++) {
+      const nextLine = lineList[nextIndex].trim()
+      if (!/^[A-Za-z0-9+/=]+$/.test(nextLine)) break
+      joinedPayload += nextLine
+    }
+    return joinedPayload === headPayload ? [headPayload] : [joinedPayload, headPayload]
+  }
+  return []
+}
+
+function decodeBasicPayload(basicPayload) {
+  if (!basicPayload || basicPayload.length < 16 || basicPayload.length % 4 !== 0) return null
   const decodedValue = base64Decode(basicPayload)
   const parts = decodedValue.split(":")
   if (parts.length < 3) return null
   const [prefix, account, ...rest] = parts
-  if (!account || !rest.length) return null
-  const token = rest.join(":")
+  if (!account || !rest.join("").trim()) return null
+  const token = rest.join(":").trim()
   return {
     prefix: (prefix || "mobile").toLowerCase(),
     account,
@@ -46,18 +60,19 @@ export function parseBasic(value) {
   }
 }
 
-function looseBasicText(text) {
-  const looseMatch = /Basic\s*([A-Za-z0-9+/=\s]{16,})/i.exec(String(text || ""))
-  if (!looseMatch) return ""
-  const compactPayload = looseMatch[1].replace(/\s+/g, "")
-  return compactPayload ? `Basic ${compactPayload}` : ""
+export function parseBasic(value) {
+  for (const basicPayload of basicPayloadCandidates(value)) {
+    const parsedCredential = decodeBasicPayload(basicPayload)
+    if (parsedCredential) return parsedCredential
+  }
+  return null
 }
 
 export function normalizeCredential(rawInput) {
   const pastedText = String(rawInput || "").trim()
   if (!pastedText) return { ok: false, message: "还没有令牌：把云盘登录响应里的 Basic 令牌粘进来" }
 
-  const directCredential = parseBasic(pastedText) || parseBasic(looseBasicText(pastedText))
+  const directCredential = parseBasic(pastedText)
   if (directCredential) return acceptedCredential(directCredential)
 
   const compactText = pastedText.replace(/\s+/g, "")
@@ -67,14 +82,15 @@ export function normalizeCredential(rawInput) {
     if (decodedCandidate) return acceptedCredential(decodedCandidate)
   }
 
-  const textParts = compactText.split(":")
+  const firstLineText = pastedText.split(/\r?\n/)[0].trim()
+  const textParts = firstLineText.split(":").map((textPart) => textPart.trim())
   if (textParts.length >= 3) {
     const [prefix, account, ...rest] = textParts
-    if (/^1[3-9]\d{9}$/.test(account.trim())) {
-      const normalizedPrefix = prefix.trim().toLowerCase() || "mobile"
+    if (/^1[3-9]\d{9}$/.test(account)) {
+      const normalizedPrefix = prefix.toLowerCase() || "mobile"
       if (!ALLOWED_PREFIXES.has(normalizedPrefix))
         return { ok: false, message: `前缀只能是 mobile 或 pc，这条写的是 ${normalizedPrefix}：改成 \`mobile:手机号:令牌\` 再试` }
-      const token = rest.join(":").trim()
+      const token = rest.join(":").trim().split(/\s+/)[0]
       if (token) {
         const plainCredential = {
           prefix: normalizedPrefix,

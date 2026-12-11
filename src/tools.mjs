@@ -7,6 +7,10 @@ const WRAPPER_RE = /<\/?tool_calls\s*>/gi
 
 export function renderToolManual(tools) {
   if (!Array.isArray(tools) || !tools.length) return ""
+  const exampleTool = tools[0]?.function || tools[0] || {}
+  const exampleName = exampleTool.name || "工具名"
+  const exampleRequiredKeys = exampleTool.parameters?.required || []
+  const exampleArguments = `{${exampleRequiredKeys.map((requiredKey) => `"${requiredKey}":"…"`).join(",")}}`
   const lines = tools.map((toolDefinition) => {
     const toolFunction = toolDefinition?.function || toolDefinition || {}
     const parameterSchemaJson = toolFunction.parameters
@@ -18,7 +22,7 @@ export function renderToolManual(tools) {
     "## 工具调用",
     "",
     "你可以调用下面这些工具来真正做事。**需要调用时**，直接输出（可连续多行、每行一个）：",
-    `${MARKER_OPEN}{"name":"工具名","arguments":{参数对象}}${MARKER_CLOSE}`,
+    `${MARKER_OPEN}{"name":"${exampleName}","arguments":${exampleArguments}}${MARKER_CLOSE}`,
     "",
     "可用的工具：",
     ...lines,
@@ -90,6 +94,10 @@ export function createMarkerSplitter({ enabled = true } = {}) {
 
 export function extractToolCalls(text, tools) {
   const sourceText = String(text ?? "")
+  const trimmedSource = sourceText.trim()
+  const wrapperOnlyMatch = trimmedSource.match(/^<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>$/)
+  if (wrapperOnlyMatch && !trimmedSource.includes(MARKER_OPEN))
+    return extractToolCalls(`${MARKER_OPEN}${wrapperOnlyMatch[1]}${MARKER_CLOSE}`, tools)
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
@@ -113,10 +121,11 @@ export function extractToolCalls(text, tools) {
     let markerBody = ""
     let parsedCall = null
     let consumedEnd = -1
+    let firstCloseEnd = -1
+    let suppressRejection = false
     for (;;) {
       const markerEnd = strippedText.indexOf(MARKER_CLOSE, searchIndex)
       if (markerEnd < 0) break
-      consumedEnd = markerEnd + closeMarkerLength
       markerBody = strippedText.slice(markerStart, markerEnd).trim()
       try {
         parsedCall = JSON.parse(markerBody)
@@ -128,12 +137,28 @@ export function extractToolCalls(text, tools) {
           } catch {}
         }
       }
-      if (parsedCall && typeof parsedCall === "object") break
+      if (parsedCall && typeof parsedCall === "object") {
+        consumedEnd = markerEnd + closeMarkerLength
+        break
+      }
+      const nextOpenIndex = strippedText.indexOf(MARKER_OPEN, markerStart)
+      if (nextOpenIndex >= 0 && nextOpenIndex < markerEnd) {
+        if (firstCloseEnd < 0) {
+          const pairedCloseIndex = strippedText.indexOf(MARKER_CLOSE, markerStart)
+          if (pairedCloseIndex >= 0 && pairedCloseIndex < nextOpenIndex)
+            firstCloseEnd = pairedCloseIndex + closeMarkerLength
+        }
+        suppressRejection = true
+        break
+      }
+      if (firstCloseEnd < 0) firstCloseEnd = markerEnd + closeMarkerLength
       searchIndex = markerEnd + 1
     }
+    if (consumedEnd < 0) consumedEnd = firstCloseEnd
     if (consumedEnd >= 0) consumedRanges.push([openMatch.index, consumedEnd])
     if (!parsedCall || typeof parsedCall !== "object") {
-      rejected.push(markerBody.slice(0, 120) || strippedText.slice(openMatch.index, openMatch.index + 120))
+      if (!suppressRejection)
+        rejected.push(markerBody.slice(0, 120) || strippedText.slice(openMatch.index, openMatch.index + 120))
       continue
     }
     const toolName = String(parsedCall.name || parsedCall.tool || parsedCall.function?.name || "")

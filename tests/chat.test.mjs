@@ -95,7 +95,10 @@ test("历史会压进 dialogue：用户/助手/工具结果都带标记", async 
   })
   const dialoguePrompt = fakeUpstream.chats().at(-1).body.dialogueInput.dialogue
   assert.match(dialoguePrompt, /读 a.txt/)
-  assert.match(dialoguePrompt, /【工具调用 id=c1 name=read】/)
+  assert.ok(
+    dialoguePrompt.includes('<tool_call>{"name":"read","arguments":{"path":"a"}}</tool_call>'),
+    "历史里的工具调用要写成和手册一致的可解析标记",
+  )
   assert.match(dialoguePrompt, /内容是 hello/)
   assert.match(dialoguePrompt, /那它写了什么$/)
 })

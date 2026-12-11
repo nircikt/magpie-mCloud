@@ -1,4 +1,4 @@
-import { renderToolManual } from "./tools.mjs"
+import { MARKER_CLOSE, MARKER_OPEN, renderToolManual } from "./tools.mjs"
 
 export const DEFAULT_BUDGET = 14000
 export const MAX_BUDGET = 40000
@@ -14,11 +14,16 @@ export function budgetForModelInputLimit(inputLimit) {
 export function contentToText(content) {
   if (content == null) return ""
   if (typeof content === "string") return content
-  if (!Array.isArray(content)) return String(content)
+  const partList = Array.isArray(content) ? content : [content]
   const parts = []
-  for (const contentPart of content) {
+  for (const contentPart of partList) {
+    if (typeof contentPart === "string") {
+      parts.push(contentPart)
+      continue
+    }
     if (!contentPart || typeof contentPart !== "object") continue
-    if (contentPart.type === "text" && typeof contentPart.text === "string") parts.push(contentPart.text)
+    if ((contentPart.type === "text" || contentPart.type === "input_text") && typeof contentPart.text === "string")
+      parts.push(contentPart.text)
     else if (contentPart.type === "image_url" || contentPart.type === "image") parts.push("[图片]")
     else if (contentPart.type === "file" || contentPart.type === "input_file") {
       const fileName = contentPart.filename || contentPart.file?.filename || contentPart.name || ""
@@ -35,10 +40,21 @@ export function renderMessage(messageRecord) {
   const text = contentToText(messageRecord?.content)
   if (role === "user") return text ? `用户：${text}` : ""
   if (role === "assistant") {
-    const toolCallNotes = (messageRecord?.tool_calls || []).map(
-      (toolCall) =>
-        `【工具调用 id=${toolCall.id} name=${toolCall.function?.name}】${toolCall.function?.arguments || "{}"}`,
-    )
+    const toolCallNotes = (messageRecord?.tool_calls || []).map((toolCall) => {
+      const toolName = toolCall?.function?.name || ""
+      const rawArguments = toolCall?.function?.arguments
+      let parsedArguments = {}
+      if (typeof rawArguments === "string" && rawArguments.trim()) {
+        try {
+          parsedArguments = JSON.parse(rawArguments)
+        } catch {
+          parsedArguments = {}
+        }
+      } else if (rawArguments && typeof rawArguments === "object") {
+        parsedArguments = rawArguments
+      }
+      return `${MARKER_OPEN}${JSON.stringify({ name: toolName, arguments: parsedArguments })}${MARKER_CLOSE}`
+    })
     const messageBody = [text, ...toolCallNotes].filter(Boolean).join("\n")
     return messageBody ? `助手：${messageBody}` : ""
   }
@@ -47,7 +63,7 @@ export function renderMessage(messageRecord) {
     const toolNameSuffix = messageRecord?.name ? ` name=${messageRecord.name}` : ""
     return `【工具结果${callIdSuffix}${toolNameSuffix}】\n${text || "（空）"}`
   }
-  return text
+  return text ? `【${role}】\n${text}` : ""
 }
 
 const MESSAGE_SEPARATOR = "\n\n"
@@ -63,7 +79,11 @@ function joinedLengthOf(renderedEntries) {
 
 export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
   const messageList = (Array.isArray(messages) ? messages : []).filter(
-    (messageRecord) => messageRecord && messageRecord.role && messageRecord.role !== "system",
+    (messageRecord) =>
+      messageRecord &&
+      messageRecord.role &&
+      messageRecord.role !== "system" &&
+      messageRecord.role !== "developer",
   )
   const renderedEntries = messageList
     .map((messageRecord) => renderMessage(messageRecord))
@@ -71,18 +91,11 @@ export function buildDialogue(messages, { budget = DEFAULT_BUDGET } = {}) {
     .filter((renderedEntry) => renderedEntry.messageText)
   if (!renderedEntries.length) return ""
 
-  const lastUserIndex = messageList.findLastIndex((messageRecord) => messageRecord.role === "user")
-  const lastUserPosition = renderedEntries.findIndex(
-    (renderedEntry) => renderedEntry.messageIndex === lastUserIndex,
-  )
   const keptEntries = renderedEntries.slice()
   let totalLength = joinedLengthOf(keptEntries)
-  let firstKeptPosition = 0
-  const lastDroppablePosition = lastUserPosition >= 0 ? lastUserPosition - 1 : keptEntries.length - 2
-  while (keptEntries.length > 1 && totalLength > budget && firstKeptPosition <= lastDroppablePosition) {
+  while (keptEntries.length > 1 && totalLength > budget) {
     totalLength -= keptEntries[0].messageText.length + MESSAGE_SEPARATOR.length
     keptEntries.shift()
-    firstKeptPosition++
   }
 
   return keptEntries.map((renderedEntry) => renderedEntry.messageText).join(MESSAGE_SEPARATOR)
