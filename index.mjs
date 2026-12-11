@@ -7,6 +7,7 @@ import {
   ensureModel,
   ensureUserId,
   modelSwitchNeeded,
+  primeUserId,
   resolveModelType,
   runAccountExclusive,
 } from "./src/account.mjs"
@@ -190,6 +191,7 @@ function credentialOf(auth) {
   }
   const normalizedCredential = normalizeCredential(rawToken)
   if (!normalizedCredential.ok) return { ok: false, missing: false, response: signInRequired(normalizedCredential.message) }
+  primeUserId(normalizedCredential.credential.authorization, auth?.uid)
   return { ok: true, credential: normalizedCredential.credential }
 }
 
@@ -295,18 +297,14 @@ function pastedTokenSuccess(pastedText, userId) {
   return successFrom(loginResult)
 }
 
-async function modelSupportsThinking({ authorization, modelType, signal }) {
-  if (!modelType) return true
+async function modelCapabilities({ authorization, modelType, signal }) {
+  if (!modelType) return { thinking: true, search: true }
   const catalog = await accountModels({ authorization, signal }).catch(() => [])
   const matchingModel = catalog.find((modelEntry) => modelEntry.code === modelType)
-  return matchingModel ? matchingModel.thinking !== false : true
-}
-
-async function modelSupportsSearch({ authorization, modelType, signal }) {
-  if (!modelType) return true
-  const catalog = await accountModels({ authorization, signal }).catch(() => [])
-  const matchingModel = catalog.find((modelEntry) => modelEntry.code === modelType)
-  return matchingModel ? matchingModel.search !== false : true
+  return {
+    thinking: matchingModel ? matchingModel.thinking !== false : true,
+    search: matchingModel ? matchingModel.search !== false : true,
+  }
 }
 
 function fallbackCatalog(reason) {
@@ -569,6 +567,11 @@ export const LingxiPlugin = async (_input, options) => {
               )
             }
 
+            const modelCapabilitiesResult = await modelCapabilities({
+              authorization: credential.authorization,
+              modelType: resolvedModelType,
+              signal: abortController.signal,
+            })
             let attachment = null
             let unreadableAttachmentIndexes = []
             try {
@@ -608,18 +611,10 @@ export const LingxiPlugin = async (_input, options) => {
                   .join("\n\n"),
                 thinking:
                   thinkingEnabled({ body: parsedBody }) &&
-                  (await modelSupportsThinking({
-                    authorization: credential.authorization,
-                    modelType: resolvedModelType,
-                    signal: abortController.signal,
-                  })),
+                  modelCapabilitiesResult.thinking,
                 webSearch:
                   webSearchEnabled({ body: parsedBody }) &&
-                  (await modelSupportsSearch({
-                    authorization: credential.authorization,
-                    modelType: resolvedModelType,
-                    signal: abortController.signal,
-                  })),
+                  modelCapabilitiesResult.search,
                 budget: budgetForModelInputLimit(
                   cachedModelInputLimit({ authorization: credential.authorization, modelType: resolvedModelType }),
                 ),

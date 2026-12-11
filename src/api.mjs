@@ -136,12 +136,15 @@ export async function fetchUserId({ authorization, fetchImpl = resolveFetch(), s
 }
 
 const AUTH_REJECTION_TEXT = /鉴权失败|认证失败|未授权|unauthor|token.{0,6}(无效|失效|过期)|令牌.{0,6}(无效|失效|过期)|重新登录/i
+const MODEL_REJECTION_TEXT = /模型.{0,12}(不支持|不可用|不存在|无权|未开通)|model.{0,12}(not found|not supported|unavailable|unauthorized)/i
 
 export function isDefinitiveAuthRejection({ status, code, message } = {}) {
   if (String(code || "") === "01000002") return true
+  const failureText = String(message || "")
+  if (MODEL_REJECTION_TEXT.test(failureText)) return false
   const numericStatus = Number(status) || 0
   if (numericStatus === 401) return true
-  return numericStatus === 406 && AUTH_REJECTION_TEXT.test(String(message || ""))
+  return numericStatus === 406 && AUTH_REJECTION_TEXT.test(failureText)
 }
 
 export async function verifyAuthorization({ authorization, fetchImpl = resolveFetch(), signal } = {}) {

@@ -1,3 +1,11 @@
+## 0.4.4 — 2026-12-11
+
+第十四轮自检：按 dsh-plugin-dev 契约与 battle-tested 清单全面复核 0.4.3，逐条核实证据后修复确认缺口。新增 5 条回归测试（audit14），全套 347 条通过，tools/check 全绿。
+
+- **裸 401 的模型级文案误判登录过期**。上游回 401「当前模型不支持」时，旧逻辑无条件判 expired 并清登录态（探针：status=401、code=session_expired、header=null）。现在 `isDefinitiveAuthRejection` 先排除模型级文案，`MODEL_TEXT` 补「不支持/无权/not supported」，这类响应落 404 `model_not_found` 且带 `X-Magpie-Sign-In: kept`；真鉴权失败与 code 01000002 仍判 expired。
+- **模型条目缺 `free` 声明**。契约要求标明是否消耗订阅额度；13 个模型一律没写，宿主无法识别付费状态。现在 `modelEntry()` 统一 `free:false`（额度读自 RHR135 Token 权益，非免费）。
+- **冷启动多花一次 userId 上游请求**。登录回调已拿到 userId 并写入凭据 `uid`，但 `ensureUserId` 不读它，首个请求仍发 `user/getUser`。现在新增 `primeUserId` 并在 `credentialOf` 用 `auth.uid` 预置 token 键缓存（回归探针：预置后上游请求数=0）。
+- **思考/联网能力重复读账号目录**。同一回合 `modelSupportsThinking` 与 `modelSupportsSearch` 各调一次 `accountModels`。现在合成 `modelCapabilities()` 一次读取两个能力位。
 # CHANGELOG
 
 ## 0.4.3 — 2026-12-11

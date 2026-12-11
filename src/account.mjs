@@ -38,6 +38,11 @@ function recallCacheRecord(cacheMap, cacheKey) {
   return cacheRecord.value
 }
 
+export function primeUserId(authorization, userId) {
+  if (!authorization || !userId) return
+  storeCacheRecord(userIdCache, cacheKeyOf(authorization), String(userId))
+}
+
 export async function ensureUserId({ authorization, fetchImpl = resolveFetch(), signal } = {}) {
   const cacheKey = cacheKeyOf(authorization)
   const cachedUserId = recallCacheRecord(userIdCache, cacheKey)

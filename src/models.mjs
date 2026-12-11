@@ -34,6 +34,7 @@ export function modelEntry({ id, name, apiId, supportsThinking = true }) {
     name: name || id,
     api: { id: apiId || id, url: AI_BASE, npm: SDK_PACKAGE },
     status: "active",
+    free: false,
     toolcall: true,
     tool_call: true,
     variants: supportsThinking ? THINK_VARIANTS : NO_VARIANTS,
