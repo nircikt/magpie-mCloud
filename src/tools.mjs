@@ -18,7 +18,34 @@ function exampleValueForSchema(propertySchema) {
   return "…"
 }
 
-export function renderToolManual(tools) {
+export const DEFAULT_TOOL_MANUAL_CHARS = 6000
+const HIGHEST_TOOL_DESCRIPTION_CHARS = 120
+const COMPACT_SCHEMA_DEPTH = 2
+
+function compactSchemaValue(schemaValue, depth = 0) {
+  if (!schemaValue || typeof schemaValue !== "object") return schemaValue
+  if (Array.isArray(schemaValue)) return schemaValue.map((entry) => compactSchemaValue(entry, depth + 1))
+  const compacted = {}
+  if (schemaValue.type !== undefined) compacted.type = schemaValue.type
+  if (Array.isArray(schemaValue.enum)) compacted.enum = schemaValue.enum
+  if (depth >= COMPACT_SCHEMA_DEPTH) return compacted
+  if (schemaValue.items) compacted.items = compactSchemaValue(schemaValue.items, depth + 1)
+  if (schemaValue.properties && typeof schemaValue.properties === "object") {
+    compacted.properties = {}
+    for (const [propertyKey, propertySchema] of Object.entries(schemaValue.properties)) {
+      compacted.properties[propertyKey] = compactSchemaValue(propertySchema, depth + 1)
+    }
+  }
+  if (Array.isArray(schemaValue.required)) compacted.required = schemaValue.required
+  return compacted
+}
+
+function manualBudgetOf(maxChars) {
+  const numericMaxChars = Number(maxChars)
+  return Number.isFinite(numericMaxChars) && numericMaxChars > 0 ? Math.floor(numericMaxChars) : DEFAULT_TOOL_MANUAL_CHARS
+}
+
+export function renderToolManual(tools, { maxChars = DEFAULT_TOOL_MANUAL_CHARS } = {}) {
   if (!Array.isArray(tools) || !tools.length) return ""
   const exampleTool = tools[0]?.function || tools[0] || {}
   const exampleName = exampleTool.name || "工具名"
@@ -27,21 +54,15 @@ export function renderToolManual(tools) {
     (requiredKey) => `"${requiredKey}":${JSON.stringify(exampleValueForSchema(exampleTool.parameters?.properties?.[requiredKey]))}`,
   )
   const exampleArguments = `{${exampleArgumentEntries.join(",")}}`
-  const lines = tools.map((toolDefinition) => {
-    const toolFunction = toolDefinition?.function || toolDefinition || {}
-    const parameterSchemaJson = toolFunction.parameters
-      ? JSON.stringify(toolFunction.parameters)
-      : '{"type":"object","properties":{}}'
-    return `- ${toolFunction.name}：${String(toolFunction.description || "（无描述）").replace(/\s+/g, " ")}\n  参数 schema：${parameterSchemaJson}`
-  })
-  return [
+  const headerText = [
     "## 工具调用",
     "",
     "你可以调用下面这些工具来真正做事。**需要调用时**，直接输出（可连续多行、每行一个）：",
     `${MARKER_OPEN}{"name":"${exampleName}","arguments":${exampleArguments}}${MARKER_CLOSE}`,
     "",
     "可用的工具：",
-    ...lines,
+  ].join("\n")
+  const rulesText = [
     "",
     "规则：",
     "1. `arguments` 必须是合法 JSON 对象，字段名严格按上面的 schema，必填项不能缺；",
@@ -51,6 +72,39 @@ export function renderToolManual(tools) {
     "5. 你会拿到形如 `【工具结果 id=… name=…】` 的回灌内容，据此继续；不要假装自己已经执行过。",
     "6. 只使用上面这一种标记。不要使用 DSML、invoke、parameter、arg_value 等标签。",
   ].join("\n")
+  const manualBudget = manualBudgetOf(maxChars)
+  const reservedText = headerText + rulesText
+  let remainingChars = Math.max(0, manualBudget - reservedText.length - 200)
+  const toolLines = []
+  const omittedNames = []
+  for (const [toolIndex, toolDefinition] of tools.entries()) {
+    const toolFunction = toolDefinition?.function || toolDefinition || {}
+    const rawDescription = String(toolFunction.description || "（无描述）").replace(/\s+/g, " ")
+    const description =
+      rawDescription.length > HIGHEST_TOOL_DESCRIPTION_CHARS
+        ? `${rawDescription.slice(0, HIGHEST_TOOL_DESCRIPTION_CHARS)}…`
+        : rawDescription
+    const compactedParameters = toolFunction.parameters
+      ? compactSchemaValue(toolFunction.parameters)
+      : { type: "object", properties: {} }
+    const toolLine = `- ${toolFunction.name}：${description}\n  参数 schema：${JSON.stringify(compactedParameters)}`
+    if (toolLine.length <= remainingChars) {
+      toolLines.push(toolLine)
+      remainingChars = Math.max(0, remainingChars - toolLine.length - 1)
+      continue
+    }
+    if (toolIndex === 0) {
+      const nameOnlyLine = `- ${toolFunction.name}：${description}（参数 schema 过长，本轮只给名字）`
+      toolLines.push(nameOnlyLine)
+      remainingChars = Math.max(0, remainingChars - nameOnlyLine.length - 1)
+      continue
+    }
+    omittedNames.push(toolFunction.name)
+  }
+  const omittedText = omittedNames.length
+    ? [`- 本轮只给名字（参数 schema 已省略）：${omittedNames.slice(0, 20).join("、")}${omittedNames.length > 20 ? ` 等 ${omittedNames.length} 个` : ""}`]
+    : []
+  return headerText + "\n" + [...toolLines, ...omittedText].join("\n") + rulesText
 }
 
 function surrogateSafeBoundaryEnd(sourceText, boundary, floor = 0) {

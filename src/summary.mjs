@@ -86,27 +86,43 @@ async function requestSummary({ authorization, userId, dialogue, signal, fetchIm
   }
 }
 
-function waitForSharedSummary(sharedTask, signal) {
-  if (!signal) return sharedTask.then((summaryText) => summaryText, () => "")
+function waitForSharedSummary(sharedEntry, signal) {
+  sharedEntry.waiters += 1
+  let waiterReleased = false
+  const releaseWaiter = () => {
+    if (waiterReleased) return
+    waiterReleased = true
+    sharedEntry.waiters -= 1
+    if (sharedEntry.waiters <= 0) sharedEntry.controller.abort()
+  }
+  const settledSummary = sharedEntry.task.then(
+    (summaryText) => summaryText,
+    () => "",
+  )
+  if (!signal) return settledSummary.finally(releaseWaiter)
   if (signal.aborted) {
+    releaseWaiter()
     const abortedError = new Error("请求已取消")
     abortedError.name = "AbortError"
     return Promise.reject(abortedError)
   }
   return new Promise((resolveSummary, rejectSummary) => {
     const onCallerAbort = () => {
+      releaseWaiter()
       const abortedError = new Error("请求已取消")
       abortedError.name = "AbortError"
       rejectSummary(abortedError)
     }
     signal.addEventListener("abort", onCallerAbort, { once: true })
-    sharedTask.then(
+    settledSummary.then(
       (summaryText) => {
         signal.removeEventListener("abort", onCallerAbort)
+        releaseWaiter()
         resolveSummary(summaryText)
       },
       () => {
         signal.removeEventListener("abort", onCallerAbort)
+        releaseWaiter()
         resolveSummary("")
       },
     )
@@ -143,10 +159,11 @@ export async function prefixSummary({ authorization, userId, prefixText, budget,
 
   const coveredText = coverOldestAndNewest(sourceText, usableLength)
   const dialogue = instruction + coveredText
+  const summaryController = new AbortController()
   const summaryTask = (async () => {
     let summaryText = ""
     try {
-      summaryText = await requestSummary({ authorization, userId, dialogue, fetchImpl })
+      summaryText = await requestSummary({ authorization, userId, dialogue, signal: summaryController.signal, fetchImpl })
     } catch (caughtError) {
       if (caughtError?.name === "AbortError") throw caughtError
       storeSummary(cacheKey, "")
@@ -164,10 +181,11 @@ export async function prefixSummary({ authorization, userId, prefixText, budget,
     storeSummary(cacheKey, summary)
     return summary
   })()
-  inflightSummaries.set(cacheKey, summaryTask)
+  const sharedSummary = { task: summaryTask, controller: summaryController, waiters: 0 }
+  inflightSummaries.set(cacheKey, sharedSummary)
   const forgetInflight = () => {
-    if (inflightSummaries.get(cacheKey) === summaryTask) inflightSummaries.delete(cacheKey)
+    if (inflightSummaries.get(cacheKey) === sharedSummary) inflightSummaries.delete(cacheKey)
   }
   summaryTask.then(forgetInflight, forgetInflight)
-  return waitForSharedSummary(summaryTask, signal)
+  return waitForSharedSummary(sharedSummary, signal)
 }

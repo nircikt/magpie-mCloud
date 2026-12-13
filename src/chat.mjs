@@ -2,7 +2,7 @@ import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
 import { DEFAULT_BUDGET, MAX_BUDGET, MESSAGE_SEPARATOR, buildDialogue, buildSystemPrompt, contentToText, surrogateSafeHeadEnd, truncateOversizedMessage } from "./prompt.mjs"
 import { OVER_LIMIT_CODE, appendDelta, frameRenewsIdle, parseFrame, readSse } from "./protocol.mjs"
 import { prefixSummary } from "./summary.mjs"
-import { TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
+import { DEFAULT_TOOL_MANUAL_CHARS, TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
 
 const EMPTY_RETRY_DELAYS_MS = [600, 1500]
 const HIGHEST_SUMMARY_HEADER = 2000
@@ -94,6 +94,7 @@ export async function runTurn(opts) {
   const taskIsLast = lastNonSystemMessage?.role === "user"
   const fullDialogue = buildDialogue(messages, { budget: Number.POSITIVE_INFINITY })
   let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogue.length))
+  let toolManualChars = DEFAULT_TOOL_MANUAL_CHARS
   let reminderUsed = false
   let emptyRetryCount = 0
   let overLimitRetryCount = 0
@@ -152,7 +153,12 @@ export async function runTurn(opts) {
     const trimmedLength = dialogue.length - headerText.length
     const dialogueShrank = trimmedLength < fullDialogue.length
     const budgetBinds = trimmedLength <= trimmedBudget
-    const promptText = buildSystemPrompt({ system, tools, currentTask: dialogueShrank ? currentTaskText : "" }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
+    const promptText = buildSystemPrompt({
+      system,
+      tools,
+      currentTask: dialogueShrank ? currentTaskText : "",
+      maxToolManualChars: toolManualChars,
+    }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
     const { res: upstreamResponse, detachHeadAbort } = await postChat({
       authorization,
       userId,
@@ -253,6 +259,7 @@ export async function runTurn(opts) {
       if (budgetBinds || dialogueShrank) {
         overLimitRetryCount++
         budget = Math.max(2000, Math.floor(budget / 2))
+        toolManualChars = Math.max(800, Math.floor(toolManualChars / 4))
         summarySkipped = true
         continue
       }
