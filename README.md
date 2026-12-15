@@ -5,7 +5,7 @@ Magpie provider for China Mobile Cloud Disk Lingxi. Sign in with the app QR code
 Install (authoritative spec):
 
 ```powershell
-magpie plugin add github:nircikt/magpie-mCloud#988744aa5bf286b833b64ab32e419089392ecadd
+magpie plugin add github:nircikt/magpie-mCloud#3bf49a8683be0c39ffd4d920a6fbfe87bf58a96a
 magpie provider on mcloud
 ```
 
