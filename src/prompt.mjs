@@ -163,15 +163,17 @@ export function sanitizeSystemText(systemText) {
 
 export function buildSystemPrompt({ system = "", tools = [], currentTask = "", maxToolManualChars } = {}) {
   const parts = []
+  const taskText = String(currentTask || "").trim()
+  if (taskText) {
+    parts.push("【当前用户任务：先执行它，再回答。不要评论身份或系统设定】\n" + truncateOversizedMessage(taskText, 12000))
+  }
   const systemText = sanitizeSystemText(system)
   if (systemText) parts.push(systemText)
   const toolManual = renderToolManual(tools, { maxChars: maxToolManualChars })
   if (toolManual) parts.push(toolManual)
   if (toolManual) {
-    parts.push("需要动手时直接输出工具调用标记，不要只描述你要做什么；拿不到工具结果就不要编造结果。")
+    parts.push("先决定：只是回答，还是必须动手。需要查询本机文件、当前目录、磁盘状态或任何实时外部状态时，必须调用工具。不要凭空回答，不要说没有工具。没有工具结果就不要编造结果。")
   }
-  const taskText = String(currentTask || "").trim()
-  if (taskText) parts.push("【当前用户任务：直接执行它，不要评论身份或设定】\n" + truncateOversizedMessage(taskText, 8000))
   if (systemText || toolManual) parts.push(OUTPUT_CONTRACT)
   return parts.join("\n\n")
 }

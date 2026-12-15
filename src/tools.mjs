@@ -47,38 +47,40 @@ function manualBudgetOf(maxChars) {
 
 export function renderToolManual(tools, { maxChars = DEFAULT_TOOL_MANUAL_CHARS } = {}) {
   if (!Array.isArray(tools) || !tools.length) return ""
-  const exampleTool = tools[0]?.function || tools[0] || {}
-  const exampleName = exampleTool.name || "工具名"
-  const exampleRequiredKeys = exampleTool.parameters?.required || []
+  const toolDefinitions = tools.map((toolDefinition) => toolDefinition?.function || toolDefinition || {})
+  const firstTool = toolDefinitions[0]
+  const allToolNames = toolDefinitions.map((toolFunction) => toolFunction.name).filter(Boolean)
+  const exampleRequiredKeys = firstTool?.parameters?.required || []
   const exampleArgumentEntries = exampleRequiredKeys.map(
-    (requiredKey) => `"${requiredKey}":${JSON.stringify(exampleValueForSchema(exampleTool.parameters?.properties?.[requiredKey]))}`,
+    (requiredKey) => `"${requiredKey}":${JSON.stringify(exampleValueForSchema(firstTool?.parameters?.properties?.[requiredKey]))}`,
   )
   const exampleArguments = `{${exampleArgumentEntries.join(",")}}`
   const headerText = [
     "## 工具调用",
     "",
-    "你可以调用下面这些工具来真正做事。**需要调用时**，直接输出（可连续多行、每行一个）：",
-    `${MARKER_OPEN}{"name":"${exampleName}","arguments":${exampleArguments}}${MARKER_CLOSE}`,
-    "",
-    "可用的工具：",
+    "只有回答不需要工具。需要查询、读取、写入、打开、搜索、生成或任何外部动作时，输出工具调用标记。",
+    "标记格式固定为：",
+    `${MARKER_OPEN}{"name":"${firstTool?.name || "工具名"}","arguments":${exampleArguments}}${MARKER_CLOSE}`,
+    `可用工具：${allToolNames.join("、")}`,
   ].join("\n")
   const rulesText = [
     "",
     "规则：",
-    "1. `arguments` 必须是合法 JSON 对象，字段名严格按上面的 schema，必填项不能缺；",
+    "1. `arguments` 必须是合法 JSON 对象，字段名严格按对应工具的 schema，必填项不能缺；",
     "2. 标记必须原样写出，不要放进代码块、不要转义、不要在标记前后加解释性的话；",
     "3. 一次可以调用多个工具（每行一个标记）；",
     "4. 不需要动手、只需要回答时，**不要**输出标记；",
     "5. 你会拿到形如 `【工具结果 id=… name=…】` 的回灌内容，据此继续；不要假装自己已经执行过。",
     "6. 只使用上面这一种标记。不要使用 DSML、invoke、parameter、arg_value 等标签。",
+    "7. 工具参数写在 `arguments` 字段内。不要在标记外写 JSON。",
   ].join("\n")
   const manualBudget = manualBudgetOf(maxChars)
   const reservedText = headerText + rulesText
   let remainingChars = Math.max(0, manualBudget - reservedText.length - 200)
   const toolLines = []
   const omittedNames = []
-  for (const [toolIndex, toolDefinition] of tools.entries()) {
-    const toolFunction = toolDefinition?.function || toolDefinition || {}
+  const schemaHeader = "参数 schema："
+  for (const [toolIndex, toolFunction] of toolDefinitions.entries()) {
     const rawDescription = String(toolFunction.description || "（无描述）").replace(/\s+/g, " ")
     const description =
       rawDescription.length > HIGHEST_TOOL_DESCRIPTION_CHARS
@@ -87,24 +89,50 @@ export function renderToolManual(tools, { maxChars = DEFAULT_TOOL_MANUAL_CHARS }
     const compactedParameters = toolFunction.parameters
       ? compactSchemaValue(toolFunction.parameters)
       : { type: "object", properties: {} }
-    const toolLine = `- ${toolFunction.name}：${description}\n  参数 schema：${JSON.stringify(compactedParameters)}`
-    if (toolLine.length <= remainingChars) {
-      toolLines.push(toolLine)
-      remainingChars = Math.max(0, remainingChars - toolLine.length - 1)
+    const nameAndDescription = `- ${toolFunction.name}：${description}`
+    const fullSchemaText = `  ${schemaHeader}${JSON.stringify(compactedParameters)}`
+    const nameOnlyText = `- ${toolFunction.name}：${description}（参数 schema 过长，本轮只给名字）`
+    const shortNameOnlyText = `- ${toolFunction.name}（参数 schema 过长，本轮只给名字）`
+    if (nameAndDescription.length + fullSchemaText.length + 1 <= remainingChars) {
+      toolLines.push(nameAndDescription, fullSchemaText)
+      remainingChars -= nameAndDescription.length + fullSchemaText.length + 2
       continue
     }
-    if (toolIndex === 0) {
-      const nameOnlyLine = `- ${toolFunction.name}：${description}（参数 schema 过长，本轮只给名字）`
-      toolLines.push(nameOnlyLine)
-      remainingChars = Math.max(0, remainingChars - nameOnlyLine.length - 1)
+    if (toolIndex === 0 && nameOnlyText.length <= remainingChars) {
+      toolLines.push(nameOnlyText)
+      remainingChars -= nameOnlyText.length + 1
       continue
     }
-    omittedNames.push(toolFunction.name)
+    if (toolIndex === 0 && shortNameOnlyText.length <= remainingChars) {
+      toolLines.push(shortNameOnlyText)
+      remainingChars -= shortNameOnlyText.length + 1
+      continue
+    }
+    if (nameAndDescription.length <= remainingChars && toolIndex > 0) {
+      toolLines.push(nameAndDescription)
+      remainingChars -= nameAndDescription.length + 1
+    } else {
+      omittedNames.push(toolFunction.name)
+    }
   }
-  const omittedText = omittedNames.length
+  let omittedText = omittedNames.length
     ? [`- 本轮只给名字（参数 schema 已省略）：${omittedNames.slice(0, 20).join("、")}${omittedNames.length > 20 ? ` 等 ${omittedNames.length} 个` : ""}`]
     : []
-  return headerText + "\n" + [...toolLines, ...omittedText].join("\n") + rulesText
+  const lines = [...toolLines, ...omittedText]
+  let renderedManual = headerText + "\n" + lines.join("\n") + rulesText
+  if (renderedManual.length > manualBudget) {
+    const suffix = "…（工具清单已截断）"
+    const allowed = Math.max(0, manualBudget - suffix.length)
+    const truncatedLines = []
+    let usedChars = headerText.length + 1
+    for (const line of lines) {
+      if (usedChars + line.length + 1 > allowed) break
+      truncatedLines.push(line)
+      usedChars += line.length + 1
+    }
+    renderedManual = headerText + "\n" + truncatedLines.join("\n") + (truncatedLines.length < lines.length ? suffix : "") + rulesText
+  }
+  return renderedManual
 }
 
 function surrogateSafeBoundaryEnd(sourceText, boundary, floor = 0) {

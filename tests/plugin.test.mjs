@@ -428,6 +428,51 @@ test("端到端：流式纯卡片回 400，且只打一次上游", async () => {
   assert.equal(chatCalls, 1, "卡片是确定性结果，不该再重试")
 })
 
+test("端到端：带工具的纯卡片重试一次后可转成工具调用", async () => {
+  let chatCalls = 0
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    chatCalls++
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    if (chatCalls === 1) {
+      responseObject.write(
+        `data: ${JSON.stringify({
+          success: true,
+          data: { flowResult: { outContent: "", finishReason: "stop" }, leadCopy: { promptCopy: "为您推荐以下功能" } },
+        })}\n\n`,
+      )
+    } else {
+      responseObject.write(frame('<tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</tool_call>'))
+      responseObject.write(stopFrame())
+    }
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "huoshan_deepseek_v4_1_flash",
+      stream: false,
+      messages: [{ role: "user", content: "读取 a.txt" }],
+      tools: [
+        {
+          type: "function",
+          function: {
+            name: "read_file",
+            description: "Read a local file",
+            parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+          },
+        },
+      ],
+    }),
+  })
+  assert.equal(fetchResponse.status, 200)
+  const responseBody = await fetchResponse.json()
+  assert.equal(responseBody.choices[0].finish_reason, "tool_calls")
+  assert.equal(responseBody.choices[0].message.tool_calls[0].function.name, "read_file")
+  assert.equal(chatCalls, 2)
+})
+
 test("请求体：null 与空 messages 都回 400，不抛 TypeError", async () => {
   const loader = await loaderFor()
   const nullResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {

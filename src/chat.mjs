@@ -33,6 +33,8 @@ function sleepBeforeEmptyRetry(retryIndex, signal) {
 
 const HELD_OUTPUT_LIMIT = 64
 const BROKEN_MARKUP_PATTERN = /<\/?(?:arg_value|DSML|invoke|parameter)\b/i
+const TOOL_CALL_CARD_RETRY_REMINDER =
+  "上一轮没有给出可执行动作。若任务需要本机文件、当前状态或任何工具，直接输出工具调用标记；若只是闲聊，直接回答。"
 
 function isCjkCodeUnit(codeUnit) {
   return (codeUnit >= 0x3400 && codeUnit <= 0x9fff) || (codeUnit >= 0xf900 && codeUnit <= 0xfaff)
@@ -96,6 +98,7 @@ export async function runTurn(opts) {
   let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogue.length))
   let toolManualChars = DEFAULT_TOOL_MANUAL_CHARS
   let reminderUsed = false
+  let cardRetryUsed = false
   let emptyRetryCount = 0
   let overLimitRetryCount = 0
   const maxRetry = 2
@@ -156,9 +159,11 @@ export async function runTurn(opts) {
     const promptText = buildSystemPrompt({
       system,
       tools,
-      currentTask: dialogueShrank ? currentTaskText : "",
+      currentTask: dialogueShrank || cardRetryUsed || reminderUsed ? currentTaskText : "",
       maxToolManualChars: toolManualChars,
-    }) + (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "")
+    }) +
+      (reminderUsed ? `\n\n${TOOL_CALL_REMINDER}` : "") +
+      (cardRetryUsed ? `\n\n${TOOL_CALL_CARD_RETRY_REMINDER}` : "")
     const { res: upstreamResponse, detachHeadAbort } = await postChat({
       authorization,
       userId,
@@ -285,12 +290,26 @@ export async function runTurn(opts) {
       rejected.length === 0 &&
       !reminderUsed &&
       !emitted &&
-      !card &&
       !reasoning.trim() &&
       (heldOutput === "" || heldLooksBroken || !text.trim())
 
+    const needsCardRetry =
+      !error &&
+      card &&
+      tools.length > 0 &&
+      calls.length === 0 &&
+      !cardRetryUsed &&
+      !reminderUsed &&
+      !emitted &&
+      !reasoning.trim()
+
     if (needsReminder) {
       reminderUsed = true
+      continue
+    }
+
+    if (needsCardRetry) {
+      cardRetryUsed = true
       continue
     }
 
