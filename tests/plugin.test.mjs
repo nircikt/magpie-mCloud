@@ -70,7 +70,10 @@ test("auth：四条登录路、图标、并发上限、没有插件开关", () =
   assert.ok(pasteMethod, "必须有粘贴令牌的退路")
   assert.equal(typeof pasteMethod.authorize, "function")
 
-  assert.equal(hooks.auth.options, undefined, "联网搜索和深度思考都按请求或环境变量控制，不给插件开关")
+  assert.ok(Array.isArray(hooks.auth.options), "插件至少要有本地工具桥开关")
+  const bridgeOption = hooks.auth.options.find((optionEntry) => optionEntry.key === "local-tools")
+  assert.ok(bridgeOption, "本地工具桥必须可开关")
+  assert.equal(bridgeOption.default, true, "工具桥默认开启，和本机其他 agent 插件一致")
 })
 
 test("浏览器登录：被 MCLOUD_DISABLE_CDP 关掉 → 说明是开关问题，不是没浏览器", async () => {

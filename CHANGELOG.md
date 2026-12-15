@@ -1,3 +1,14 @@
+## 0.4.22 (2026-12-16)
+
+### 新增
+
+- **本地工具桥**：宿主提供选项通道时，把客户端工具名与参数键写进提示词，把模型工具标记转成标准 `tool_calls`。无宿主选项时保留原有工具手册路径。
+- **文件工具**：新增 `file_read`、`file_write`、`file_patch`、`file_list`，可访问绝对路径，支持 UTF-8 与 base64。
+- **命令工具**：新增 `shell_exec`，Windows 走 PowerShell，其它平台走 sh，带 60 秒超时和取消。
+- **GitHub 工具**：新增 `github_read`、`github_write`，使用本机 `gh` 登录态，通过 GitHub REST API 读写单文件并推送。
+- **浏览器工具**：新增 `browser_open`、`browser_read`、`browser_click`、`browser_type`、`browser_close`，使用受控 Chrome/Edge 窗口与 CDP。
+- 新增 3 项工具桥回归测试。全量 460 项通过，交付门全绿。
+
 ## 0.4.21 (2026-12-16)
 
 ### 修复

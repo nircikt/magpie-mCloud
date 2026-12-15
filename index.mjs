@@ -24,6 +24,10 @@ import { createQrLoginMethod } from "./src/qr-login.mjs"
 import { createSmsLoginMethod } from "./src/sms-login.mjs"
 import { formatTokens, readTokenBenefit } from "./src/usage.mjs"
 import { ATTACH, contentFingerprintOf, dataUrlToBuffer, imageUrlOf, remoteUrlToBuffer, uploadName, uploadToCloud } from "./src/upload.mjs"
+import { bridgeToolCallResponse, bridgeToolCallSseResponse, buildToolBridgePrompt, extractBridgeCalls } from "./src/tool-bridge.mjs"
+import { createBrowserTools } from "./src/browser-tools.mjs"
+import { createLocalTools } from "./src/local-tools.mjs"
+import { createGitHubTools } from "./src/github-tools.mjs"
 
 const PROVIDER_SDK = "@ai-sdk/openai-compatible"
 
@@ -368,8 +372,13 @@ function attachmentFailure(attachmentError) {
   )
 }
 
-export const LingxiPlugin = async (_input, options) => {
+export const LingxiPlugin = async (input, options) => {
   if (typeof options?.fetch === "function") globalThis.__magpieMcloudFetch = options.fetch
+  const optionFunction = input?.magpie?.option
+  const bridgeEnabled = () => typeof optionFunction === "function" && optionFunction(PROVIDER, "local-tools") !== false
+  const browserTools = createBrowserTools()
+  const localTools = createLocalTools()
+  const gitHubTools = createGitHubTools()
   return {
     async config(providerConfig) {
       providerConfig.provider ??= {}
@@ -385,6 +394,17 @@ export const LingxiPlugin = async (_input, options) => {
       provider: PROVIDER,
       icon: ICON,
       maxConcurrency: maximumConcurrency(),
+      options: [
+        {
+          key: "local-tools",
+          label: "本地工具桥（agent 模式）",
+          labels: { en: "Local tool bridge (agent mode)" },
+          description: "客户端带工具时，把工具名和参数键写进提示词，把模型的工具标记转成标准 tool_calls 交回客户端执行。纯聊天不受影响。",
+          descriptions: { en: "When the client sends tools, inject their names and parameter keys into the prompt and translate tool markers into standard tool_calls for the client to execute. Plain chat is unaffected." },
+          default: true,
+          placement: "top",
+        },
+      ],
 
       methods: [
         createQrLoginMethod({ verifyCredential }),
@@ -553,6 +573,8 @@ export const LingxiPlugin = async (_input, options) => {
             const wantsStream = parsedBody.stream !== false
             const modelId = String(parsedBody.model ?? "")
             const tools = Array.isArray(parsedBody.tools) ? parsedBody.tools : []
+            const bridgePrompt = bridgeEnabled() && tools.length ? buildToolBridgePrompt(tools) : ""
+            const runTools = bridgePrompt ? [] : tools
 
             const abortController = new AbortController()
             const outerSignal = init?.signal ?? (reqInput instanceof Request ? reqInput.signal : undefined)
@@ -622,15 +644,18 @@ export const LingxiPlugin = async (_input, options) => {
                 authorization: credential.authorization,
                 userId,
                 messages: turnMessages,
-                tools,
+                tools: runTools,
+                keepBridgeMarkers: Boolean(bridgePrompt),
                 attachment,
-                system: (parsedBody.messages || [])
+                system: [
+                  ...(parsedBody.messages || [])
                   .filter(
                     (messageEntry) =>
                       messageEntry?.role === "system" || messageEntry?.role === "developer",
                   )
-                  .map((messageEntry) => contentToText(messageEntry.content))
-                  .join("\n\n"),
+                  .map((messageEntry) => contentToText(messageEntry.content)),
+                  bridgePrompt,
+                ].filter(Boolean).join("\n\n"),
                 thinking:
                   thinkingEnabled({ body: parsedBody }) &&
                   modelCapabilitiesResult.thinking,
@@ -658,6 +683,7 @@ export const LingxiPlugin = async (_input, options) => {
 
             if (!wantsStream) {
               try {
+                if (!bridgePrompt) {
                 const turnResult = await callTurn({})
                 if (turnResult.error) return turnErrorResponse(turnResult)
                 if (turnResult.rejected?.length && !turnResult.toolCalls.length && turnResult.code !== "upstream_truncated") {
@@ -704,6 +730,47 @@ export const LingxiPlugin = async (_input, options) => {
                           : {}),
                       },
                       finish_reason: turnResult.toolCalls.length ? "tool_calls" : turnResult.code === "upstream_truncated" ? "length" : "stop",
+                    },
+                  ],
+                  usage: usageOf(turnResult),
+                })
+                }
+                const turnResult = await callTurn({})
+                if (turnResult.error) return turnErrorResponse(turnResult)
+                const bridgeCalls = extractBridgeCalls(turnResult.bridgeMarkers || turnResult.text || turnResult.streamedText || "", tools)
+                if (bridgeCalls.length) return bridgeToolCallResponse({ model: turnResult.model || modelId || resolvedModelType, calls: bridgeCalls })
+                const actualToolCalls = turnResult.toolCalls.length
+                  ? turnResult.toolCalls
+                  : turnResult.rejected?.length
+                    ? extractBridgeCalls(turnResult.bridgeMarkers || turnResult.text || turnResult.streamedText || "", tools)
+                    : []
+                if (actualToolCalls.length) return bridgeToolCallResponse({ model: turnResult.model || modelId || resolvedModelType, calls: actualToolCalls })
+                if (!String(turnResult.text || "").trim() && !String(turnResult.reasoning || "").trim() && !turnResult.toolCalls.length) {
+                  return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
+                }
+                return Response.json({
+                  id: `chatcmpl-${crypto.randomUUID()}`,
+                  object: "chat.completion",
+                  created: Math.floor(Date.now() / 1000),
+                  model: turnResult.model || modelId || resolvedModelType,
+                  choices: [
+                    {
+                      index: 0,
+                      message: {
+                        role: "assistant",
+                        content: turnResult.text || (turnResult.toolCalls.length ? null : ""),
+                        ...(turnResult.reasoning ? { reasoning_content: turnResult.reasoning } : {}),
+                        ...(turnResult.toolCalls.length
+                          ? {
+                              tool_calls: turnResult.toolCalls.map((toolCall) => ({
+                                id: toolCall.id,
+                                type: "function",
+                                function: { name: toolCall.name, arguments: toolCall.arguments },
+                              })),
+                            }
+                          : {}),
+                      },
+                  finish_reason: turnResult.toolCalls.length ? "tool_calls" : turnResult.code === "upstream_truncated" ? "length" : "stop",
                     },
                   ],
                   usage: usageOf(turnResult),
@@ -774,6 +841,13 @@ export const LingxiPlugin = async (_input, options) => {
             await preflight
             if (turnDone) {
               const earlyResult = turnOutcome.result
+              if (bridgePrompt && earlyResult && !earlyResult.error) {
+                const earlyCalls = extractBridgeCalls(earlyResult.bridgeMarkers || `${earlyResult.text || ""}\n${earlyResult.streamedText || ""}`, tools)
+                if (earlyCalls.length) {
+                  releaseOuterAbort()
+                  return bridgeToolCallSseResponse({ model: earlyResult.model || modelId || resolvedModelType, calls: earlyCalls })
+                }
+              }
               const earlyResponse = turnOutcome.error
                 ? errorResponse(turnOutcome.error)
                 : earlyResult.error
@@ -800,6 +874,17 @@ export const LingxiPlugin = async (_input, options) => {
               if (earlyResponse) {
                 releaseOuterAbort()
                 return earlyResponse
+              }
+            }
+            if (bridgePrompt) {
+              const turnResult = turnOutcome?.result
+              if (turnResult && !turnResult.error) {
+                const allText = turnResult.bridgeMarkers || `${turnResult.text || ""}\n${turnResult.streamedText || ""}`
+                const bridgeCalls = extractBridgeCalls(allText, tools)
+                if (bridgeCalls.length) {
+                  releaseOuterAbort()
+                  return bridgeToolCallSseResponse({ model: turnResult.model || modelId || resolvedModelType, calls: bridgeCalls })
+                }
               }
             }
             let closed = false
@@ -832,6 +917,26 @@ export const LingxiPlugin = async (_input, options) => {
                 } else {
                   const turnResult = turnOutcome.result || {}
                   if (turnResult.model) streamModel = turnResult.model
+                  if (bridgePrompt && !turnResult.error) {
+                    const finalCalls = extractBridgeCalls(turnResult.bridgeMarkers || `${turnResult.text || ""}\n${turnResult.streamedText || ""}`, tools)
+                    if (finalCalls.length) {
+                      send(chunkFrame({}, "tool_calls"))
+                      for (const [callIndex, callEntry] of finalCalls.entries()) {
+                        send(chunkFrame({
+                          tool_calls: [{ index: callIndex, id: callEntry.id, type: "function", function: { name: callEntry.name, arguments: "" } }],
+                        }))
+                        send(chunkFrame({
+                          tool_calls: [{ index: callIndex, function: { arguments: callEntry.arguments } }],
+                        }))
+                      }
+                      send({ id: messageId, object: "chat.completion.chunk", created, model: streamModel, choices: [], usage: usageOf(turnResult) })
+                      writeText("data: [DONE]\n\n")
+                      closed = true
+                      releaseOuterAbort()
+                      streamController.close()
+                      return
+                    }
+                  }
                   if (turnResult.error) {
                     const errorPayload = await turnErrorResponse(turnResult).json().catch(() => ({
                       error: { message: turnResult.error },
@@ -1019,6 +1124,11 @@ export const LingxiPlugin = async (_input, options) => {
           return fallbackCatalog(`账号模型清单读取失败：${String(catalogError?.message || catalogError)}`)
         }
       },
+    },
+    tool: {
+      ...browserTools,
+      ...localTools,
+      ...gitHubTools,
     },
   }
 }

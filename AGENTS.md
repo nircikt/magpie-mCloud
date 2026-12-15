@@ -22,6 +22,10 @@ Provider plugin for the China Mobile Cloud Disk AI named Lingxi. Read [docs/prot
 | `src/api.mjs` | Send HTTP requests: chat, `config/get`, model switch, `getUser` |
 | `src/prompt.mjs` | Turn messages into one `dialogue` string. Put the system text and the tool manual into `dialogueInput.prompt`. |
 | `src/tools.mjs` | Render the tool manual. Split the stream without a marker leak. Parse calls. Check arguments. |
+| `src/tool-bridge.mjs` | Describe host tools in the prompt. Translate tool markers into standard tool calls. |
+| `src/local-tools.mjs` | Read, write, patch, and list local files. Run shell commands. |
+| `src/github-tools.mjs` | Read and write GitHub files with the local `gh` login. |
+| `src/browser-tools.mjs` | Open and control a Chrome or Edge window through CDP. |
 | `src/chat.mjs` | Run one turn: budget retry, tool parse, token estimate |
 | `src/summary.mjs` | Compress a dropped dialogue prefix through one upstream call. Cache by token and prefix hash |
 | `src/account.mjs` | Hold userId, model list, and current model with a token-keyed cache |
@@ -69,6 +73,9 @@ node tools/gen-package.mjs
 - The summary call is shared by prefix. A caller that cancels releases its slot. The upstream call stops when no caller waits. Do not pass a caller signal into the shared call.
 - The prompt and the tool manual do not count against `maxInputLength`. On 2026-12-11 a 38,390 character dialogue with an 8,417 character tool manual returned 200 twice. Do not subtract them from the budget.
 - The tool manual is written into the `prompt` field. Keep it at 6,000 characters or less. Pass only `type`, `enum`, `required`, and compacted `properties` into the manual. Send a tool that does not fit as its name only. On 2026-12-13 one client declared 29,650 tokens of tool schemas, which is about 100,000 characters.
+- The local tool bridge needs a host option function. Without `magpie.option`, the plugin keeps the original tool-manual path. This keeps direct `runTurn` callers and tests on the verified path.
+- Bridge tool markers can arrive as complete text inside one upstream frame. Extract calls from the raw accumulated text before the no-tools notice replaces the markers.
+- Local tools use absolute paths when given. Relative paths resolve from `ctx.directory` or `process.cwd()`.
 - Strip ChatML and `antml:` control tokens from the system text before the send. Put the output contract last in the `prompt`: final answer only, no thinking steps, no identity talk. A client system prompt can carry instructions that make the model lose context or dump its thinking; the plugin cannot rewrite that text, so the contract line and the token strip are the only guards.
 - The upstream rejects a small or odd PNG with 当前图片格式不支持处理. Map that text to status 400 and code invalid_request.
 - Chrome 158 exits the spawned launcher process at once and hands the browser to another process. Judge window life by the browser-level ws close and `/json/version`, never by the launcher exit. Close a detached window with `Browser.close`.

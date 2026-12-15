@@ -21,6 +21,82 @@ function exampleValueForSchema(propertySchema) {
 export const DEFAULT_TOOL_MANUAL_CHARS = 6000
 const HIGHEST_TOOL_DESCRIPTION_CHARS = 120
 const COMPACT_SCHEMA_DEPTH = 2
+const MAX_BRIDGE_TOOLS = 60
+const PRIORITY_TOOL_NAMES = ["generate_image", "generate_video", "generation_result", "analyze_image"]
+const CORE_TOOL_NAMES = ["read", "write", "edit", "glob", "grep", "pwsh", "powershell", "list"]
+const ARGUMENT_ALIAS_GROUPS = [
+  ["path", "file_path", "filePath", "target_file", "filename", "abs_path", "file"],
+  ["url", "href"],
+  ["command", "cmd", "script"],
+  ["old_text", "oldText", "old", "find", "search"],
+  ["new_text", "newText", "new", "replace", "replacement"],
+  ["content", "text", "value"],
+  ["query", "q", "search_query"],
+]
+
+function toolFunctionOf(toolDefinition) {
+  return toolDefinition?.function || toolDefinition || {}
+}
+
+function matchesToolName(toolName, targetName) {
+  return toolName === targetName || toolName.endsWith("__" + targetName) || toolName.endsWith("." + targetName)
+}
+
+function schemaPropertiesOf(toolDefinition) {
+  const schema = toolFunctionOf(toolDefinition).parameters
+  return schema && typeof schema === "object" && schema.properties && typeof schema.properties === "object" ? schema.properties : null
+}
+
+export function normalizeClientTools(tools, { maxTools = MAX_BRIDGE_TOOLS, descriptionCap = HIGHEST_TOOL_DESCRIPTION_CHARS } = {}) {
+  const seenNames = new Set()
+  const normalizedTools = []
+  for (const toolDefinition of Array.isArray(tools) ? tools : []) {
+    const toolFunction = toolFunctionOf(toolDefinition)
+    const toolName = String(toolFunction.name ?? "").trim()
+    if (!toolName || seenNames.has(toolName)) continue
+    seenNames.add(toolName)
+    const parameterProperties = schemaPropertiesOf(toolDefinition)
+    const requiredProperties = Array.isArray(toolFunction.parameters?.required) ? toolFunction.parameters.required : []
+    normalizedTools.push({
+      name: toolName,
+      description: String(toolFunction.description ?? "").replace(/\s+/g, " ").slice(0, descriptionCap),
+      properties: parameterProperties ? Object.keys(parameterProperties) : [],
+      required: requiredProperties.map(String),
+    })
+  }
+  const isPriority = (toolName) => PRIORITY_TOOL_NAMES.some((targetName) => matchesToolName(toolName, targetName))
+  const isCore = (toolName) => CORE_TOOL_NAMES.some((targetName) => matchesToolName(toolName, targetName))
+  const priorityTools = normalizedTools.filter((entry) => isPriority(entry.name))
+  const coreTools = normalizedTools.filter((entry) => !isPriority(entry.name) && isCore(entry.name))
+  const otherTools = normalizedTools.filter((entry) => !isPriority(entry.name) && !isCore(entry.name))
+  return [...priorityTools, ...coreTools, ...otherTools].slice(0, maxTools)
+}
+
+export function remapToolArguments(argumentsObject, toolDefinition) {
+  if (!argumentsObject || typeof argumentsObject !== "object" || Array.isArray(argumentsObject)) return argumentsObject
+  const parameterProperties = schemaPropertiesOf(toolDefinition)
+  if (!parameterProperties) return argumentsObject
+  const remappedArguments = {}
+  for (const [argumentName, argumentValue] of Object.entries(argumentsObject)) {
+    if (argumentName in parameterProperties) {
+      remappedArguments[argumentName] = argumentValue
+      continue
+    }
+    const aliasGroup = ARGUMENT_ALIAS_GROUPS.find((groupNames) => groupNames.includes(argumentName))
+    const targetName = aliasGroup?.find((groupName) => groupName in parameterProperties)
+    if (targetName && !(targetName in remappedArguments)) remappedArguments[targetName] = argumentValue
+    else remappedArguments[argumentName] = argumentValue
+  }
+  for (const [propertyName, propertySchema] of Object.entries(parameterProperties)) {
+    if (propertySchema?.type !== "array" || !Array.isArray(remappedArguments[propertyName])) continue
+    const itemSchema = propertySchema.items
+    if (!itemSchema?.properties || typeof itemSchema.properties !== "object") continue
+    remappedArguments[propertyName] = remappedArguments[propertyName].map((itemValue) =>
+      remapToolArguments(itemValue, { function: { parameters: itemSchema } }),
+    )
+  }
+  return remappedArguments
+}
 
 function compactSchemaValue(schemaValue, depth = 0) {
   if (!schemaValue || typeof schemaValue !== "object") return schemaValue
@@ -248,7 +324,7 @@ function topLevelJsonObjects(sourceText) {
 
 const WRAPPER_PATTERN = /<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>/g
 
-function expandWrapperBlocks(sourceText) {
+export function expandToolMarkerWrappers(sourceText) {
   const expandedParts = []
   let cursor = 0
   for (const wrapperMatch of sourceText.matchAll(WRAPPER_PATTERN)) {
@@ -268,7 +344,7 @@ function expandWrapperBlocks(sourceText) {
 
 export function extractToolCalls(text, tools) {
   const sourceText = String(text ?? "")
-  const expandedSource = expandWrapperBlocks(sourceText)
+  const expandedSource = expandToolMarkerWrappers(sourceText)
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )

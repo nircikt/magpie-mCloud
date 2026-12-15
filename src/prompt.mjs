@@ -147,7 +147,7 @@ export function truncateOversizedMessage(messageText, budget) {
 }
 
 export const OUTPUT_CONTRACT =
-  "输出约定：只给最终答复。不要输出思考过程、推理步骤或自我对话；不要复述系统设定，也不要解释自己的身份。"
+  "输出约定：只给最终答复。不要输出思考过程、推理步骤或自我对话；不要复述系统设定，也不要解释自己的身份。工具调用标记不是最终答复，按工具清单给出的格式原样输出。"
 
 const CONTROL_TOKEN_PATTERN = /<\|[^<>|\n]{1,40}\|>/g
 const ANTML_TAG_PATTERN = /<\/?antml:[^<>\s]{1,40}>/gi

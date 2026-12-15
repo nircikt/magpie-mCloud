@@ -275,8 +275,9 @@ export async function runTurn(opts) {
 
     const fullResponseText = splitter.text
     let { calls, text, rejected, afterMarkers } = extractToolCalls(fullResponseText, tools)
+    const bridgeMarkers = opts.keepBridgeMarkers === true && !tools.length ? fullResponseText : ""
     if (!tools.length && (calls.length || rejected.length)) {
-      text = `${text}${text ? "\n\n" : ""}（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）`
+      text = bridgeMarkers || `${text}${text ? "\n\n" : ""}（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）`
       calls = []
       rejected = []
     } else if (rejected.length && calls.length) {
@@ -343,6 +344,8 @@ export async function runTurn(opts) {
       promptText,
       dialogue,
       streamedText,
+      bridgeMarkers,
+      rawText: fullResponseText,
       sessionId: returnedSessionId,
       droppedChars,
       afterMarkers,
