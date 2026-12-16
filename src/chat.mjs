@@ -190,7 +190,8 @@ export async function runTurn(opts) {
       throw streamError
     }
 
-    const holdsToolOutput = tools.length > 0
+    const holdsDeclaredTools = tools.length > 0 || opts.bridgeTools === true
+    const holdsToolOutput = tools.length > 0 || opts.holdOutput === true
     const splitter = createMarkerSplitter({ enabled: true })
     let accumulatedText = ""
     let reasoning = ""
@@ -277,7 +278,10 @@ export async function runTurn(opts) {
     let { calls, text, rejected, afterMarkers } = extractToolCalls(fullResponseText, tools)
     const bridgeMarkers = opts.keepBridgeMarkers === true && !tools.length ? fullResponseText : ""
     if (!tools.length && (calls.length || rejected.length)) {
-      text = bridgeMarkers || `${text}${text ? "\n\n" : ""}（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）`
+      const noticeText = bridgeMarkers
+        ? "（模型输出了工具调用标记，但工具名不在本轮声明的工具里，调用没有执行。）"
+        : "（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）"
+      text = `${text}${text ? "\n\n" : ""}${noticeText}`
       calls = []
       rejected = []
     } else if (rejected.length && calls.length) {
@@ -286,7 +290,7 @@ export async function runTurn(opts) {
     const heldLooksBroken = BROKEN_MARKUP_PATTERN.test(heldOutput)
     const needsReminder =
       !error &&
-      tools.length > 0 &&
+      holdsDeclaredTools &&
       calls.length === 0 &&
       rejected.length === 0 &&
       !reminderUsed &&
@@ -297,7 +301,7 @@ export async function runTurn(opts) {
     const needsCardRetry =
       !error &&
       card &&
-      tools.length > 0 &&
+      holdsDeclaredTools &&
       calls.length === 0 &&
       !cardRetryUsed &&
       !reminderUsed &&

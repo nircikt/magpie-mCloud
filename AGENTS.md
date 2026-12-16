@@ -76,6 +76,9 @@ node tools/gen-package.mjs
 - The local tool bridge needs a host option function. Without `magpie.option`, the plugin keeps the original tool-manual path. This keeps direct `runTurn` callers and tests on the verified path.
 - Bridge tool markers can arrive as complete text inside one upstream frame. Extract calls from the raw accumulated text before the no-tools notice replaces the markers.
 - Local tools use absolute paths when given. Relative paths resolve from `ctx.directory` or `process.cwd()`.
+- On Windows the shell tool sets `[Console]::OutputEncoding` and `$OutputEncoding` to UTF-8. Without it PowerShell writes GBK bytes and Chinese text arrives as mojibake.
+- A closed controlled browser leaves `DevToolsActivePort` behind. Delete it before a new launch. A stale endpoint that answers `/json/version` but fails CDP must fall back to a new browser process.
+- A bridge tool call holds the streamed text until the turn ends. Content before the marker may go out; the marker itself must never reach the client.
 - Strip ChatML and `antml:` control tokens from the system text before the send. Put the output contract last in the `prompt`: final answer only, no thinking steps, no identity talk. A client system prompt can carry instructions that make the model lose context or dump its thinking; the plugin cannot rewrite that text, so the contract line and the token strip are the only guards.
 - The upstream rejects a small or odd PNG with 当前图片格式不支持处理. Map that text to status 400 and code invalid_request.
 - Chrome 158 exits the spawned launcher process at once and hands the browser to another process. Judge window life by the browser-level ws close and `/json/version`, never by the launcher exit. Close a detached window with `Browser.close`.

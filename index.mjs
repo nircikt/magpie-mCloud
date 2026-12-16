@@ -646,6 +646,8 @@ export const LingxiPlugin = async (input, options) => {
                 messages: turnMessages,
                 tools: runTools,
                 keepBridgeMarkers: Boolean(bridgePrompt),
+                holdOutput: Boolean(bridgePrompt),
+                bridgeTools: Boolean(bridgePrompt),
                 attachment,
                 system: [
                   ...(parsedBody.messages || [])
@@ -920,7 +922,6 @@ export const LingxiPlugin = async (input, options) => {
                   if (bridgePrompt && !turnResult.error) {
                     const finalCalls = extractBridgeCalls(turnResult.bridgeMarkers || `${turnResult.text || ""}\n${turnResult.streamedText || ""}`, tools)
                     if (finalCalls.length) {
-                      send(chunkFrame({}, "tool_calls"))
                       for (const [callIndex, callEntry] of finalCalls.entries()) {
                         send(chunkFrame({
                           tool_calls: [{ index: callIndex, id: callEntry.id, type: "function", function: { name: callEntry.name, arguments: "" } }],
@@ -929,6 +930,7 @@ export const LingxiPlugin = async (input, options) => {
                           tool_calls: [{ index: callIndex, function: { arguments: callEntry.arguments } }],
                         }))
                       }
+                      send(chunkFrame({}, "tool_calls"))
                       send({ id: messageId, object: "chat.completion.chunk", created, model: streamModel, choices: [], usage: usageOf(turnResult) })
                       writeText("data: [DONE]\n\n")
                       closed = true

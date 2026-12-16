@@ -44,7 +44,11 @@ async function writeAtomic(target, buffer) {
 function runShell(command, workingDirectory, signal) {
   return new Promise((resolveRun) => {
     const child = process.platform === "win32"
-      ? spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { cwd: workingDirectory, windowsHide: true })
+      ? spawn(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-Command", `$OutputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; ${command}`],
+          { cwd: workingDirectory, windowsHide: true },
+        )
       : spawn("/bin/sh", ["-c", command], { cwd: workingDirectory })
     let stdout = ""
     let stderr = ""

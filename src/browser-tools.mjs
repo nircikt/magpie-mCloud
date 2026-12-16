@@ -205,14 +205,31 @@ export function createBrowserTools({ env = process.env } = {}) {
         if (versionResponse.ok) endpoint = { debugPort, websocketPath }
       }
     } catch {}
-    if (!endpoint) {
-      await spawnBrowser(browserExecutable, profilePath, targetUrl, env)
-      endpoint = await readDebugEndpoint(profilePath)
+    if (endpoint) {
+      try {
+        return await attachBrowser(endpoint, profilePath)
+      } catch {
+        endpoint = null
+      }
     }
+    fileSystem.rmSync(path.join(profilePath, "DevToolsActivePort"), { force: true })
+    await spawnBrowser(browserExecutable, profilePath, targetUrl, env)
+    endpoint = await readDebugEndpoint(profilePath)
+    return attachBrowser(endpoint, profilePath)
+  }
+
+  async function attachBrowser(endpoint, profilePath) {
     const browserClient = await connectCdp(`ws://127.0.0.1:${endpoint.debugPort}${endpoint.websocketPath}`)
-    const pageState = await pageClientFor(endpoint.debugPort)
-    browserState = { ...endpoint, browserClient, client: pageState.client, targetId: pageState.target.id, closed: false }
-    return browserState
+    try {
+      const pageState = await pageClientFor(endpoint.debugPort)
+      browserState = { ...endpoint, browserClient, client: pageState.client, targetId: pageState.target.id, profilePath, closed: false }
+      return browserState
+    } catch (error) {
+      try {
+        browserClient.close()
+      } catch {}
+      throw error
+    }
   }
 
   async function withPage(targetUrl, action) {
@@ -294,8 +311,18 @@ export function createBrowserTools({ env = process.env } = {}) {
       async execute() {
         if (!browserState) return { text: "no controlled browser window" }
         try { await browserState.browserClient.call("Browser.close", {}) } catch {}
+        for (let attempt = 0; attempt < 20; attempt++) {
+          await new Promise((resolveTimer) => setTimeout(resolveTimer, 150))
+          try {
+            const versionResponse = await fetch(`http://127.0.0.1:${browserState.debugPort}/json/version`, { signal: AbortSignal.timeout(500) })
+            if (!versionResponse.ok) break
+          } catch {
+            break
+          }
+        }
         try { browserState.client.close() } catch {}
         try { browserState.browserClient.close() } catch {}
+        try { fileSystem.rmSync(path.join(browserState.profilePath, "DevToolsActivePort"), { force: true }) } catch {}
         browserState.closed = true
         browserState = null
         return { text: "closed" }
