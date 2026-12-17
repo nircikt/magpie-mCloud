@@ -24,10 +24,10 @@ import { createQrLoginMethod } from "./src/qr-login.mjs"
 import { createSmsLoginMethod } from "./src/sms-login.mjs"
 import { formatTokens, readTokenBenefit } from "./src/usage.mjs"
 import { ATTACH, contentFingerprintOf, dataUrlToBuffer, imageUrlOf, remoteUrlToBuffer, uploadName, uploadToCloud } from "./src/upload.mjs"
-import { bridgeToolCallResponse, bridgeToolCallSseResponse, buildToolBridgePrompt, extractBridgeCalls } from "./src/tool-bridge.mjs"
-import { createBrowserTools } from "./src/browser-tools.mjs"
 import { createLocalTools } from "./src/local-tools.mjs"
 import { createGitHubTools } from "./src/github-tools.mjs"
+import { createAgentRuntime } from "./src/agent-runtime.mjs"
+import { createBrowserTools } from "./src/browser-tools.mjs"
 
 const PROVIDER_SDK = "@ai-sdk/openai-compatible"
 
@@ -359,7 +359,7 @@ function thinkingEnabled({ env = process.env, body = {} } = {}) {
 }
 
 function turnErrorResponse(turnResult) {
-  return errorResponse({ message: turnResult.error, code: turnResult.code })
+  return errorResponse({ message: turnResult.error, code: turnResult.code, status: turnResult.status || 502 })
 }
 
 function attachmentFailure(attachmentError) {
@@ -374,11 +374,11 @@ function attachmentFailure(attachmentError) {
 
 export const LingxiPlugin = async (input, options) => {
   if (typeof options?.fetch === "function") globalThis.__magpieMcloudFetch = options.fetch
-  const optionFunction = input?.magpie?.option
-  const bridgeEnabled = () => typeof optionFunction === "function" && optionFunction(PROVIDER, "local-tools") !== false
   const browserTools = createBrowserTools()
   const localTools = createLocalTools()
   const gitHubTools = createGitHubTools()
+  const hostTools = { ...browserTools, ...localTools, ...gitHubTools }
+  const agentRuntime = createAgentRuntime({ hostTools })
   return {
     async config(providerConfig) {
       providerConfig.provider ??= {}
@@ -394,17 +394,7 @@ export const LingxiPlugin = async (input, options) => {
       provider: PROVIDER,
       icon: ICON,
       maxConcurrency: maximumConcurrency(),
-      options: [
-        {
-          key: "local-tools",
-          label: "本地工具桥（agent 模式）",
-          labels: { en: "Local tool bridge (agent mode)" },
-          description: "客户端带工具时，把工具名和参数键写进提示词，把模型的工具标记转成标准 tool_calls 交回客户端执行。纯聊天不受影响。",
-          descriptions: { en: "When the client sends tools, inject their names and parameter keys into the prompt and translate tool markers into standard tool_calls for the client to execute. Plain chat is unaffected." },
-          default: true,
-          placement: "top",
-        },
-      ],
+      options: [],
 
       methods: [
         createQrLoginMethod({ verifyCredential }),
@@ -570,12 +560,7 @@ export const LingxiPlugin = async (input, options) => {
               return jsonError(400, "请求体至少要有一条消息", CODES.invalidRequest, undefined, KEPT_HEADER)
             }
 
-            const wantsStream = parsedBody.stream !== false
             const modelId = String(parsedBody.model ?? "")
-            const tools = Array.isArray(parsedBody.tools) ? parsedBody.tools : []
-            const bridgePrompt = bridgeEnabled() && tools.length ? buildToolBridgePrompt(tools) : ""
-            const runTools = bridgePrompt ? [] : tools
-
             const abortController = new AbortController()
             const outerSignal = init?.signal ?? (reqInput instanceof Request ? reqInput.signal : undefined)
             const onOuterAbort = () => abortController.abort()
@@ -590,11 +575,7 @@ export const LingxiPlugin = async (input, options) => {
             try {
               userId = await ensureUserId({ authorization: credential.authorization, signal: abortController.signal })
               if (modelId) {
-                resolvedModelType = await resolveModelType({
-                  authorization: credential.authorization,
-                  modelId,
-                  signal: abortController.signal,
-                })
+                resolvedModelType = await resolveModelType({ authorization: credential.authorization, modelId, signal: abortController.signal })
               }
             } catch (errorObject) {
               releaseOuterAbort()
@@ -602,445 +583,121 @@ export const LingxiPlugin = async (input, options) => {
             }
             if (modelId && !resolvedModelType) {
               releaseOuterAbort()
-              return jsonError(
-                404,
-                `账号清单里没有模型 ${modelId}：换一个模型再试`,
-                CODES.modelNotFound,
-                "model_not_found",
-                { "X-Magpie-Sign-In": "kept" },
-              )
+              return jsonError(404, `账号清单里没有模型 ${modelId}：换一个模型再试`, CODES.modelNotFound, "model_not_found", { "X-Magpie-Sign-In": "kept" })
             }
 
-            const modelCapabilitiesResult = await modelCapabilities({
-              authorization: credential.authorization,
-              modelType: resolvedModelType,
-              signal: abortController.signal,
-            })
+            const modelCapabilitiesResult = await modelCapabilities({ authorization: credential.authorization, modelType: resolvedModelType, signal: abortController.signal })
             let attachment = null
             let unreadableAttachmentIndexes = []
             try {
-              const attachmentResult = await collectAttachment({
-                authorization: credential.authorization,
-                messages: parsedBody.messages || [],
-                signal: abortController.signal,
-              })
+              const attachmentResult = await collectAttachment({ authorization: credential.authorization, messages: parsedBody.messages || [], signal: abortController.signal })
               attachment = attachmentResult?.attachment || null
               unreadableAttachmentIndexes = attachmentResult?.unreadableIndexes || []
             } catch (attachmentError) {
               releaseOuterAbort()
               return attachmentFailure(attachmentError)
             }
-            const turnMessages = replaceUnreadableAttachmentParts(parsedBody.messages || [], unreadableAttachmentIndexes)
-
-            const executeTurn = async (hooks) => {
+            let turnMessages = replaceUnreadableAttachmentParts(parsedBody.messages || [], unreadableAttachmentIndexes)
+            const initialSystemText = (parsedBody.messages || [])
+              .filter((messageEntry) => messageEntry?.role === "system" || messageEntry?.role === "developer")
+              .map((messageEntry) => contentToText(messageEntry.content))
+              .filter(Boolean)
+              .join("\n\n")
+            const executeTurn = async ({ messages, systemParts = [], agentMode = false, onDelta = () => {}, onReasoning = () => {}, onModel = () => {} }) => {
               if (resolvedModelType) {
-                await ensureModel({
-                  authorization: credential.authorization,
-                  modelType: resolvedModelType,
-                  signal: abortController.signal,
-                })
+                await ensureModel({ authorization: credential.authorization, modelType: resolvedModelType, signal: abortController.signal })
               }
-              return runTurn({
+              const turnTask = runTurn({
                 authorization: credential.authorization,
                 userId,
-                messages: turnMessages,
-                tools: runTools,
-                keepBridgeMarkers: Boolean(bridgePrompt),
-                holdOutput: Boolean(bridgePrompt),
-                bridgeTools: Boolean(bridgePrompt),
+                messages,
+                tools: [],
                 attachment,
-                system: [
-                  ...(parsedBody.messages || [])
-                  .filter(
-                    (messageEntry) =>
-                      messageEntry?.role === "system" || messageEntry?.role === "developer",
-                  )
-                  .map((messageEntry) => contentToText(messageEntry.content)),
-                  bridgePrompt,
-                ].filter(Boolean).join("\n\n"),
-                thinking:
-                  thinkingEnabled({ body: parsedBody }) &&
-                  modelCapabilitiesResult.thinking,
-                webSearch:
-                  webSearchEnabled({ body: parsedBody }) &&
-                  modelCapabilitiesResult.search,
-                budget: budgetForModelInputLimit(
-                  cachedModelInputLimit({ authorization: credential.authorization, modelType: resolvedModelType }),
-                ),
+                system: initialSystemText,
+                systemParts,
+                agentMode,
+                thinking: thinkingEnabled({ body: parsedBody }) && modelCapabilitiesResult.thinking,
+                webSearch: webSearchEnabled({ body: parsedBody }) && modelCapabilitiesResult.search,
+                budget: budgetForModelInputLimit(cachedModelInputLimit({ authorization: credential.authorization, modelType: resolvedModelType })),
                 signal: abortController.signal,
-                ...hooks,
+                onDelta,
+                onReasoning,
+                onModel,
               })
-            }
-
-            const callTurn = (hooks) => {
-              if (
-                modelSwitchNeeded({ authorization: credential.authorization, modelType: resolvedModelType }) ||
-                accountQueueBusy(credential.authorization)
-              ) {
-                return runAccountExclusive(credential.authorization, () => executeTurn(hooks), abortController.signal)
+              if (modelSwitchNeeded({ authorization: credential.authorization, modelType: resolvedModelType }) || accountQueueBusy(credential.authorization)) {
+                return runAccountExclusive(credential.authorization, () => turnTask, abortController.signal)
               }
               beginSameModelTurn(credential.authorization)
-              return executeTurn(hooks).finally(() => endSameModelTurn(credential.authorization))
+              return turnTask.finally(() => endSameModelTurn(credential.authorization))
             }
 
-            if (!wantsStream) {
-              try {
-                if (!bridgePrompt) {
-                const turnResult = await callTurn({})
-                if (turnResult.error) return turnErrorResponse(turnResult)
-                if (turnResult.rejected?.length && !turnResult.toolCalls.length && turnResult.code !== "upstream_truncated") {
-                  return jsonError(
-                    400,
-                    `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
-                    CODES.invalidRequest,
-                    undefined,
-                    KEPT_HEADER,
-                  )
-                }
-                if (turnResult.card && !String(turnResult.text || "").trim()) {
-                  return jsonError(
-                    400,
-                    "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
-                    CODES.invalidRequest,
-                    undefined,
-                    KEPT_HEADER,
-                  )
-                }
-                if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length && !String(turnResult.reasoning || "").trim()) {
-                  return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
-                }
-                return Response.json({
-                  id: `chatcmpl-${crypto.randomUUID()}`,
-                  object: "chat.completion",
-                  created: Math.floor(Date.now() / 1000),
-                  model: turnResult.model || modelId || resolvedModelType,
-                  choices: [
-                    {
-                      index: 0,
-                      message: {
-                        role: "assistant",
-                        content: turnResult.text || (turnResult.toolCalls.length ? null : ""),
-                        ...(turnResult.reasoning ? { reasoning_content: turnResult.reasoning } : {}),
-                        ...(turnResult.toolCalls.length
-                          ? {
-                              tool_calls: turnResult.toolCalls.map((toolCall) => ({
-                                id: toolCall.id,
-                                type: "function",
-                                function: { name: toolCall.name, arguments: toolCall.arguments },
-                              })),
-                            }
-                          : {}),
-                      },
-                      finish_reason: turnResult.toolCalls.length ? "tool_calls" : turnResult.code === "upstream_truncated" ? "length" : "stop",
-                    },
-                  ],
-                  usage: usageOf(turnResult),
-                })
-                }
-                const turnResult = await callTurn({})
-                if (turnResult.error) return turnErrorResponse(turnResult)
-                const bridgeCalls = extractBridgeCalls(turnResult.bridgeMarkers || turnResult.text || turnResult.streamedText || "", tools)
-                if (bridgeCalls.length) return bridgeToolCallResponse({ model: turnResult.model || modelId || resolvedModelType, calls: bridgeCalls })
-                const actualToolCalls = turnResult.toolCalls.length
-                  ? turnResult.toolCalls
-                  : turnResult.rejected?.length
-                    ? extractBridgeCalls(turnResult.bridgeMarkers || turnResult.text || turnResult.streamedText || "", tools)
-                    : []
-                if (actualToolCalls.length) return bridgeToolCallResponse({ model: turnResult.model || modelId || resolvedModelType, calls: actualToolCalls })
-                if (!String(turnResult.text || "").trim() && !String(turnResult.reasoning || "").trim() && !turnResult.toolCalls.length) {
-                  return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
-                }
-                return Response.json({
-                  id: `chatcmpl-${crypto.randomUUID()}`,
-                  object: "chat.completion",
-                  created: Math.floor(Date.now() / 1000),
-                  model: turnResult.model || modelId || resolvedModelType,
-                  choices: [
-                    {
-                      index: 0,
-                      message: {
-                        role: "assistant",
-                        content: turnResult.text || (turnResult.toolCalls.length ? null : ""),
-                        ...(turnResult.reasoning ? { reasoning_content: turnResult.reasoning } : {}),
-                        ...(turnResult.toolCalls.length
-                          ? {
-                              tool_calls: turnResult.toolCalls.map((toolCall) => ({
-                                id: toolCall.id,
-                                type: "function",
-                                function: { name: toolCall.name, arguments: toolCall.arguments },
-                              })),
-                            }
-                          : {}),
-                      },
-                  finish_reason: turnResult.toolCalls.length ? "tool_calls" : turnResult.code === "upstream_truncated" ? "length" : "stop",
-                    },
-                  ],
-                  usage: usageOf(turnResult),
-                })
-              } catch (errorObject) {
-                return errorResponse(errorObject)
-              } finally {
-                releaseOuterAbort()
-              }
-            }
-
+            const wantsStream = parsedBody.stream !== false
             const messageId = `chatcmpl-${crypto.randomUUID()}`
             const created = Math.floor(Date.now() / 1000)
             let streamModel = modelId || resolvedModelType
-            const textEncoder = new TextEncoder()
-            const frameQueue = []
-            let turnDone = false
-            let turnOutcome = null
-            let notifyDrain = null
-            let resolvePreflight = null
-            const preflight = new Promise((resolve) => {
-              resolvePreflight = resolve
-            })
-            const wakeDrain = () => {
-              if (notifyDrain) {
-                notifyDrain()
-                notifyDrain = null
+            const turnContext = { directory: input?.directory || process.cwd(), abort: abortController.signal }
+            const sendJson = (body) => Response.json(body)
+            const buildFinalResponse = (turnResult) => {
+              if (turnResult.error) return turnErrorResponse(turnResult)
+              if (turnResult.card && !String(turnResult.text || "").trim()) {
+                return jsonError(400, "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。", CODES.invalidRequest, undefined, KEPT_HEADER)
               }
-            }
-            const pushFrame = (frameObject) => {
-              frameQueue.push(frameObject)
-              wakeDrain()
-            }
-            const chunkFrame = (deltaObject, finishReason = null) => ({
-              id: messageId,
-              object: "chat.completion.chunk",
-              created,
-              model: streamModel,
-              choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }],
-            })
-            const turnPromise = callTurn({
-              onDelta: (textDelta) => {
-                pushFrame(chunkFrame({ content: textDelta }))
-                resolvePreflight()
-              },
-              onReasoning: (reasoningDelta) => {
-                pushFrame(chunkFrame({ reasoning_content: reasoningDelta }))
-                resolvePreflight()
-              },
-              onModel: (realModel) => {
-                if (realModel) streamModel = realModel
-              },
-            })
-            turnPromise.then(
-              (resultValue) => {
-                turnOutcome = { result: resultValue }
-                turnDone = true
-                resolvePreflight()
-                wakeDrain()
-              },
-              (errorObject) => {
-                turnOutcome = { error: errorObject }
-                turnDone = true
-                resolvePreflight()
-                wakeDrain()
-              },
-            )
-            await preflight
-            if (turnDone) {
-              const earlyResult = turnOutcome.result
-              if (bridgePrompt && earlyResult && !earlyResult.error) {
-                const earlyCalls = extractBridgeCalls(earlyResult.bridgeMarkers || `${earlyResult.text || ""}\n${earlyResult.streamedText || ""}`, tools)
-                if (earlyCalls.length) {
-                  releaseOuterAbort()
-                  return bridgeToolCallSseResponse({ model: earlyResult.model || modelId || resolvedModelType, calls: earlyCalls })
-                }
+              if (!String(turnResult.text || "").trim() && !String(turnResult.reasoning || "").trim()) {
+                return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
               }
-              const earlyResponse = turnOutcome.error
-                ? errorResponse(turnOutcome.error)
-                : earlyResult.error
-                  ? turnErrorResponse(earlyResult)
-                  : earlyResult.rejected?.length && !earlyResult.toolCalls.length && earlyResult.code !== "upstream_truncated"
-                    ? jsonError(
-                        400,
-                        `模型调了客户端没有声明的工具：${earlyResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
-                        CODES.invalidRequest,
-                        undefined,
-                        KEPT_HEADER,
-                      )
-                    : earlyResult.card && !String(earlyResult.text || "").trim()
-                    ? jsonError(
-                        400,
-                        "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
-                        CODES.invalidRequest,
-                        undefined,
-                        KEPT_HEADER,
-                      )
-                    : !String(earlyResult.text || "").trim() && !earlyResult.toolCalls.length && !String(earlyResult.reasoning || "").trim()
-                      ? jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
-                      : null
-              if (earlyResponse) {
-                releaseOuterAbort()
-                return earlyResponse
-              }
+              return sendJson({
+                id: messageId,
+                object: "chat.completion",
+                created,
+                model: turnResult.model || modelId || resolvedModelType,
+                choices: [{
+                  index: 0,
+                  message: { role: "assistant", content: turnResult.text || "", ...(turnResult.reasoning ? { reasoning_content: turnResult.reasoning } : {}) },
+                  finish_reason: turnResult.code === "upstream_truncated" ? "length" : "stop",
+                }],
+                usage: usageOf(turnResult),
+              })
             }
-            if (bridgePrompt) {
-              const turnResult = turnOutcome?.result
-              if (turnResult && !turnResult.error) {
-                const allText = turnResult.bridgeMarkers || `${turnResult.text || ""}\n${turnResult.streamedText || ""}`
-                const bridgeCalls = extractBridgeCalls(allText, tools)
-                if (bridgeCalls.length) {
-                  releaseOuterAbort()
-                  return bridgeToolCallSseResponse({ model: turnResult.model || modelId || resolvedModelType, calls: bridgeCalls })
-                }
+            try {
+              const agentOutcome = await agentRuntime.run({
+                executeTurn,
+                messages: turnMessages,
+                context: turnContext,
+                onModel: (realModel) => { if (realModel) streamModel = realModel },
+                signal: abortController.signal,
+              })
+              if (!wantsStream) return buildFinalResponse(agentOutcome.turnResult)
+              const turnResult = agentOutcome.turnResult
+              if (turnResult.error) return buildFinalResponse(turnResult)
+              if (turnResult.card && !String(turnResult.text || "").trim()) {
+                return buildFinalResponse(turnResult)
               }
-            }
-            let closed = false
-            const stream = new ReadableStream({
-              async start(streamController) {
-                const writeText = (textChunk) => {
-                  if (closed) return
-                  try {
-                    streamController.enqueue(textEncoder.encode(textChunk))
-                  } catch {
-                    closed = true
+              if (!String(turnResult.text || "").trim() && !String(turnResult.reasoning || "").trim()) {
+                return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
+              }
+              const stream = new ReadableStream({
+                start(streamController) {
+                  const textEncoder = new TextEncoder()
+                  const sendFrame = (deltaObject, finishReason = null) => {
+                    streamController.enqueue(textEncoder.encode(`data: ${JSON.stringify({ id: messageId, object: "chat.completion.chunk", created, model: streamModel, choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }] })}\n\n`))
                   }
-                }
-                const send = (frameObject) => writeText(`data: ${JSON.stringify(frameObject)}\n\n`)
-                if (turnOutcome?.result?.model) streamModel = turnOutcome.result.model
-                send(chunkFrame({ role: "assistant", content: "" }))
-                for (;;) {
-                  while (frameQueue.length) send(frameQueue.shift())
-                  if (turnDone) break
-                  await new Promise((resolve) => {
-                    notifyDrain = resolve
-                  })
-                }
-                if (turnOutcome.error) {
-                  const mappedResponse = errorResponse(turnOutcome.error)
-                  const errorPayload = await mappedResponse.json().catch(() => ({
-                    error: { message: String(turnOutcome.error?.message || turnOutcome.error) },
-                  }))
-                  send(errorPayload)
-                } else {
-                  const turnResult = turnOutcome.result || {}
-                  if (turnResult.model) streamModel = turnResult.model
-                  if (bridgePrompt && !turnResult.error) {
-                    const finalCalls = extractBridgeCalls(turnResult.bridgeMarkers || `${turnResult.text || ""}\n${turnResult.streamedText || ""}`, tools)
-                    if (finalCalls.length) {
-                      for (const [callIndex, callEntry] of finalCalls.entries()) {
-                        send(chunkFrame({
-                          tool_calls: [{ index: callIndex, id: callEntry.id, type: "function", function: { name: callEntry.name, arguments: "" } }],
-                        }))
-                        send(chunkFrame({
-                          tool_calls: [{ index: callIndex, function: { arguments: callEntry.arguments } }],
-                        }))
-                      }
-                      send(chunkFrame({}, "tool_calls"))
-                      send({ id: messageId, object: "chat.completion.chunk", created, model: streamModel, choices: [], usage: usageOf(turnResult) })
-                      writeText("data: [DONE]\n\n")
-                      closed = true
-                      releaseOuterAbort()
-                      streamController.close()
-                      return
-                    }
-                  }
-                  if (turnResult.error) {
-                    const errorPayload = await turnErrorResponse(turnResult).json().catch(() => ({
-                      error: { message: turnResult.error },
-                    }))
-                    send(errorPayload)
-                  } else if (turnResult.rejected?.length && !turnResult.toolCalls.length && turnResult.code !== "upstream_truncated") {
-                    const rejectedPayload = await jsonError(
-                      400,
-                      `模型调了客户端没有声明的工具：${turnResult.rejected.join("；")}。换个说法，或换一个模型再试。`,
-                      CODES.invalidRequest,
-                      undefined,
-                      KEPT_HEADER,
-                    )
-                      .json()
-                      .catch(() => ({ error: { message: "模型调了客户端没有声明的工具", code: CODES.invalidRequest } }))
-                    send(rejectedPayload)
-                  } else if (turnResult.card && !String(turnResult.text || "").trim()) {
-                    const cardPayload = await jsonError(
-                      400,
-                      "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。",
-                      CODES.invalidRequest,
-                      undefined,
-                      KEPT_HEADER,
-                    )
-                      .json()
-                      .catch(() => ({ error: { message: "上游返回了推荐卡片", code: CODES.invalidRequest } }))
-                    send(cardPayload)
-                  } else if (!String(turnResult.text || "").trim() && !turnResult.toolCalls.length && !String(turnResult.reasoning || "").trim()) {
-                    const emptyPayload = await jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
-                      .json()
-                      .catch(() => ({ error: { message: "上游返回空正文：这轮没有生成内容", code: CODES.emptyContent } }))
-                    send(emptyPayload)
-                  } else {
-                    turnResult.toolCalls.forEach((toolCall, toolIndex) =>
-                      send(
-                        chunkFrame({
-                          tool_calls: [
-                            {
-                              index: toolIndex,
-                              id: toolCall.id,
-                              type: "function",
-                              function: { name: toolCall.name, arguments: toolCall.arguments },
-                            },
-                          ],
-                        }),
-                      ),
-                    )
-                    const streamedText = String(turnResult.streamedText || "")
-                    const resultText = String(turnResult.text || "")
-                    const afterMarkers = String(turnResult.afterMarkers || "")
-                    const collapseBlank = (blankText) => blankText.replace(/\n{3,}/g, "\n\n")
-                    let tailText = ""
-                    if (resultText && !streamedText) {
-                      tailText = resultText
-                    } else if (resultText && streamedText) {
-                      const alignedPrefix = [
-                        streamedText,
-                        streamedText.trimEnd(),
-                        streamedText.trimStart(),
-                        streamedText.trim(),
-                      ].find((candidatePrefix) => candidatePrefix && resultText.startsWith(candidatePrefix))
-                      if (alignedPrefix !== undefined) tailText = resultText.slice(alignedPrefix.length)
-                      else if (!streamedText.trim()) tailText = resultText
-                      else {
-                        const normalizedStreamed = collapseBlank(streamedText)
-                        const normalizedResult = collapseBlank(resultText)
-                        if (normalizedResult.startsWith(normalizedStreamed)) tailText = normalizedResult.slice(normalizedStreamed.length)
-                      }
-                    }
-                    if (tailText) send(chunkFrame({ content: tailText }))
-                    send(chunkFrame({}, turnResult.toolCalls.length ? "tool_calls" : turnResult.code === "upstream_truncated" ? "length" : "stop"))
-                    send({
-                      id: messageId,
-                      object: "chat.completion.chunk",
-                      created,
-                      model: streamModel,
-                      choices: [],
-                      usage: usageOf(turnResult),
-                    })
-                  }
-                }
-                writeText("data: [DONE]\n\n")
-                closed = true
-                releaseOuterAbort()
-                try {
+                  sendFrame({ role: "assistant", content: "" })
+                  if (turnResult.reasoning) sendFrame({ content: turnResult.reasoning })
+                  sendFrame({ content: turnResult.text || "" })
+                  sendFrame({}, turnResult.code === "upstream_truncated" ? "length" : "stop")
+                  streamController.enqueue(textEncoder.encode("data: [DONE]\n\n"))
                   streamController.close()
-                } catch {}
-              },
-              cancel() {
-                closed = true
-                releaseOuterAbort()
-                abortController.abort()
-              },
-            })
-            return new Response(stream, {
-              status: 200,
-              headers: {
-                "content-type": "text/event-stream; charset=utf-8",
-                "cache-control": "no-cache",
-                connection: "keep-alive",
-              },
-            })
+                },
+                cancel() {
+                  abortController.abort()
+                },
+              })
+              return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" } })
+            } catch (errorObject) {
+              return errorResponse(errorObject)
+            } finally {
+              releaseOuterAbort()
+            }
           },
         }
       },
@@ -1127,10 +784,6 @@ export const LingxiPlugin = async (input, options) => {
         }
       },
     },
-    tool: {
-      ...browserTools,
-      ...localTools,
-      ...gitHubTools,
-    },
+    tool: hostTools,
   }
 }

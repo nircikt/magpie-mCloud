@@ -2,7 +2,7 @@
 
 Magpie provider for China Mobile Cloud Disk Lingxi. Sign in with the app QR code, SMS, browser session, or a pasted token. Provider id: `mcloud`.
 
-Local agent tools are enabled by default when Magpie exposes plugin options. The plugin provides file read/write/patch/list, shell command execution, GitHub read/write, and controlled browser tools. Set the `local-tools` provider option to `false` to disable the prompt bridge.
+Local agent tools run inside the plugin. The model calls a tool with `<tool_call>`, the plugin executes it on this computer, feeds the result back into the conversation, and returns only the final answer. Tools include file read/write/patch/list, shell command execution, GitHub read/write, and controlled browser access.
 
 Install (authoritative spec):
 

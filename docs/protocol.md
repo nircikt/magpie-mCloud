@@ -138,9 +138,7 @@ blockType:"tool" → toolCode / subToolCode → toolCallId → title / content /
 
 本插件用提示词约定和文本标记实现工具调用，见 `src/tools.mjs`。插件把客户端声明的工具写成清单，放进 `prompt`。插件把模型输出的 `<tool_call>…</tool_call>` 解析成标准 `tool_calls`，交给客户端执行。插件再把执行结果回灌到下一轮 `dialogue`。这条路径的正确性由 `tests/tools.test.mjs`、`tests/chat.test.mjs` 和 `tests/plugin.test.mjs` 覆盖。
 
-0.4.22 起，宿主提供 `magpie.option` 时启用本地工具桥。桥接把客户端工具名、参数键与必填项写进 `prompt`，并把模型工具标记转成标准 `tool_calls`。参数名按工具 schema 归一化，例如 `path` 改成 `file_path`。桥接保留上游原始文本，避免单帧完整工具标记被“没有声明工具”提示覆盖。无 `magpie.option` 的调用方仍走原有工具手册路径。
-
-0.4.23 起，桥接模式在流式路径先扣住正文，标记前的文字照常发出，标记本身不进入正文。桥接提取不到可执行调用时只回清理后的文字与说明。桥接模式恢复空回复与推荐卡片重试。Windows 的 `shell_exec` 以 UTF-8 读取 PowerShell 输出。
+0.5.2 起，插件只使用内部 agent 运行层。运行层把插件自有工具清单写进 `prompt`。模型输出 `<tool_call>` 后，插件执行工具、把 `【工具结果 ...】` 回灌到对话，继续调用灵犀，直到模型给出最终答复。客户端只看到普通文本或 SSE 文本，不看到 `tool_calls`。客户端传入的 `tools` 不改变内部执行策略。Windows 的 `shell_exec` 以 UTF-8 读取 PowerShell 输出。
 
 插件同时提供宿主工具：`file_read`、`file_write`、`file_patch`、`file_list`、`shell_exec`、`github_read`、`github_write`、`browser_open`、`browser_read`、`browser_click`、`browser_type`、`browser_close`。`github_read` 与 `github_write` 使用本机 `gh auth token`。浏览器工具使用独立 Chrome/Edge profile 与 CDP。
 

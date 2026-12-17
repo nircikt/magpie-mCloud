@@ -21,7 +21,7 @@ function exampleValueForSchema(propertySchema) {
 export const DEFAULT_TOOL_MANUAL_CHARS = 6000
 const HIGHEST_TOOL_DESCRIPTION_CHARS = 120
 const COMPACT_SCHEMA_DEPTH = 2
-const MAX_BRIDGE_TOOLS = 60
+const MAX_TOOL_NAMES = 60
 const PRIORITY_TOOL_NAMES = ["generate_image", "generate_video", "generation_result", "analyze_image"]
 const CORE_TOOL_NAMES = ["read", "write", "edit", "glob", "grep", "pwsh", "powershell", "list"]
 const ARGUMENT_ALIAS_GROUPS = [
@@ -47,7 +47,7 @@ function schemaPropertiesOf(toolDefinition) {
   return schema && typeof schema === "object" && schema.properties && typeof schema.properties === "object" ? schema.properties : null
 }
 
-export function normalizeClientTools(tools, { maxTools = MAX_BRIDGE_TOOLS, descriptionCap = HIGHEST_TOOL_DESCRIPTION_CHARS } = {}) {
+export function normalizeClientTools(tools, { maxTools = MAX_TOOL_NAMES, descriptionCap = HIGHEST_TOOL_DESCRIPTION_CHARS } = {}) {
   const seenNames = new Set()
   const normalizedTools = []
   for (const toolDefinition of Array.isArray(tools) ? tools : []) {

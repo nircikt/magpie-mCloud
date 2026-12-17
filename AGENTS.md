@@ -21,8 +21,8 @@ Provider plugin for the China Mobile Cloud Disk AI named Lingxi. Read [docs/prot
 | `src/protocol.mjs` | Read SSE frames. Join text deltas. Report upstream errors. |
 | `src/api.mjs` | Send HTTP requests: chat, `config/get`, model switch, `getUser` |
 | `src/prompt.mjs` | Turn messages into one `dialogue` string. Put the system text and the tool manual into `dialogueInput.prompt`. |
-| `src/tools.mjs` | Render the tool manual. Split the stream without a marker leak. Parse calls. Check arguments. |
-| `src/tool-bridge.mjs` | Describe host tools in the prompt. Translate tool markers into standard tool calls. |
+| `src/tools.mjs` | Render the tool manual. Parse tool markers. Check arguments. |
+| `src/agent-runtime.mjs` | Execute tool markers inside the plugin and feed results back into the dialogue. |
 | `src/local-tools.mjs` | Read, write, patch, and list local files. Run shell commands. |
 | `src/github-tools.mjs` | Read and write GitHub files with the local `gh` login. |
 | `src/browser-tools.mjs` | Open and control a Chrome or Edge window through CDP. |
@@ -62,6 +62,7 @@ node tools/gen-package.mjs
 - A real token passed these tests on 2026-11-29: browser login, 13 model switches, stream text, reasoning text, a two-round tool loop, the usage card.
 - A real token passed these attachment turns on 2026-11-29: a 31 KB screenshot, a 667 byte PDF, and a 948 byte DOCX. Each turn returned the text that was inside the file.
 - Upstream frames carry text deltas, not full text. Join them. A full-text join loses characters and breaks tool markers.
+- The agent runtime runs for every chat turn. The client never receives `tool_calls`.
 - Upstream answers 406 and code `01000002` when a token is invalid. Map that pair to 401. Keep that mapping.
 - Upstream rejects a model that is not in the account list with code `01000001`. The account list has 13 entries. The full catalogue has 28 entries.
 - A streamed reply starts with status 200 after the first real delta. Report a later failure as an SSE error frame with a code and a status. Report a failure before that delta with its real HTTP status.
@@ -73,12 +74,9 @@ node tools/gen-package.mjs
 - The summary call is shared by prefix. A caller that cancels releases its slot. The upstream call stops when no caller waits. Do not pass a caller signal into the shared call.
 - The prompt and the tool manual do not count against `maxInputLength`. On 2026-12-11 a 38,390 character dialogue with an 8,417 character tool manual returned 200 twice. Do not subtract them from the budget.
 - The tool manual is written into the `prompt` field. Keep it at 6,000 characters or less. Pass only `type`, `enum`, `required`, and compacted `properties` into the manual. Send a tool that does not fit as its name only. On 2026-12-13 one client declared 29,650 tokens of tool schemas, which is about 100,000 characters.
-- The local tool bridge needs a host option function. Without `magpie.option`, the plugin keeps the original tool-manual path. This keeps direct `runTurn` callers and tests on the verified path.
-- Bridge tool markers can arrive as complete text inside one upstream frame. Extract calls from the raw accumulated text before the no-tools notice replaces the markers.
 - Local tools use absolute paths when given. Relative paths resolve from `ctx.directory` or `process.cwd()`.
 - On Windows the shell tool sets `[Console]::OutputEncoding` and `$OutputEncoding` to UTF-8. Without it PowerShell writes GBK bytes and Chinese text arrives as mojibake.
 - A closed controlled browser leaves `DevToolsActivePort` behind. Delete it before a new launch. A stale endpoint that answers `/json/version` but fails CDP must fall back to a new browser process.
-- A bridge tool call holds the streamed text until the turn ends. Content before the marker may go out; the marker itself must never reach the client.
 - Strip ChatML and `antml:` control tokens from the system text before the send. Put the output contract last in the `prompt`: final answer only, no thinking steps, no identity talk. A client system prompt can carry instructions that make the model lose context or dump its thinking; the plugin cannot rewrite that text, so the contract line and the token strip are the only guards.
 - The upstream rejects a small or odd PNG with 当前图片格式不支持处理. Map that text to status 400 and code invalid_request.
 - Chrome 158 exits the spawned launcher process at once and hands the browser to another process. Judge window life by the browser-level ws close and `/json/version`, never by the launcher exit. Close a detached window with `Browser.close`.

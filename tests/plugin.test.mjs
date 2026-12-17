@@ -70,10 +70,7 @@ test("auth：四条登录路、图标、并发上限、没有插件开关", () =
   assert.ok(pasteMethod, "必须有粘贴令牌的退路")
   assert.equal(typeof pasteMethod.authorize, "function")
 
-  assert.ok(Array.isArray(hooks.auth.options), "插件至少要有本地工具桥开关")
-  const bridgeOption = hooks.auth.options.find((optionEntry) => optionEntry.key === "local-tools")
-  assert.ok(bridgeOption, "本地工具桥必须可开关")
-  assert.equal(bridgeOption.default, true, "工具桥默认开启，和本机其他 agent 插件一致")
+  assert.deepEqual(hooks.auth.options || [], [], "内部 agent 模式不需要插件开关")
 })
 
 test("浏览器登录：被 MCLOUD_DISABLE_CDP 关掉 → 说明是开关问题，不是没浏览器", async () => {
@@ -168,47 +165,6 @@ test("端到端：流式请求 → SSE 分片，最后 [DONE]", async () => {
   assert.equal(streamedText, "一句话")
   const finishReason = sseEvents.map((sseEvent) => sseEvent.choices?.[0]?.finish_reason).filter(Boolean).at(-1)
   assert.equal(finishReason, "stop")
-})
-
-test("端到端：工具轮 → 标准 tool_calls + finish_reason", async () => {
-  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
-    responseObject.writeHead(200, { "content-type": "text/event-stream" })
-    responseObject.write(frame('<tool_call>{"name":"read","arguments":{"path":"a.txt"}}</tool_call>'))
-    responseObject.write(stopFrame())
-    responseObject.end()
-  })
-  const loader = await loaderFor()
-  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      model: "huoshan_deepseek_v4_1_flash",
-      stream: true,
-      messages: [{ role: "user", content: "读 a.txt" }],
-      tools: [
-        {
-          type: "function",
-          function: {
-            name: "read",
-            description: "读文件",
-            parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-          },
-        },
-      ],
-    }),
-  })
-  const rawText = await fetchResponse.text()
-  const sseEvents = rawText
-    .split("\n\n")
-    .filter((sseLine) => sseLine.startsWith("data: ") && !sseLine.includes("[DONE]"))
-    .map((sseLine) => JSON.parse(sseLine.slice(6)))
-  const toolCalls = sseEvents.flatMap((sseEvent) => sseEvent.choices?.[0]?.delta?.tool_calls || [])
-  const namedCalls = toolCalls.filter((callEntry) => callEntry.function?.name)
-  assert.equal(namedCalls.length, 1)
-  assert.equal(namedCalls[0].function.name, "read")
-  assert.ok(!rawText.includes("tool_call>"), "标记不能漏进正文")
-  const finishReason = sseEvents.map((sseEvent) => sseEvent.choices?.[0]?.finish_reason).filter(Boolean).at(-1)
-  assert.equal(finishReason, "tool_calls")
 })
 
 test("端到端：模型切换走账号级接口，请求体里没有 model 字段", async () => {
@@ -431,51 +387,6 @@ test("端到端：流式纯卡片回 400，且只打一次上游", async () => {
   assert.equal(chatCalls, 1, "卡片是确定性结果，不该再重试")
 })
 
-test("端到端：带工具的纯卡片重试一次后可转成工具调用", async () => {
-  let chatCalls = 0
-  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
-    chatCalls++
-    responseObject.writeHead(200, { "content-type": "text/event-stream" })
-    if (chatCalls === 1) {
-      responseObject.write(
-        `data: ${JSON.stringify({
-          success: true,
-          data: { flowResult: { outContent: "", finishReason: "stop" }, leadCopy: { promptCopy: "为您推荐以下功能" } },
-        })}\n\n`,
-      )
-    } else {
-      responseObject.write(frame('<tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</tool_call>'))
-      responseObject.write(stopFrame())
-    }
-    responseObject.end()
-  })
-  const loader = await loaderFor()
-  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      model: "huoshan_deepseek_v4_1_flash",
-      stream: false,
-      messages: [{ role: "user", content: "读取 a.txt" }],
-      tools: [
-        {
-          type: "function",
-          function: {
-            name: "read_file",
-            description: "Read a local file",
-            parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-          },
-        },
-      ],
-    }),
-  })
-  assert.equal(fetchResponse.status, 200)
-  const responseBody = await fetchResponse.json()
-  assert.equal(responseBody.choices[0].finish_reason, "tool_calls")
-  assert.equal(responseBody.choices[0].message.tool_calls[0].function.name, "read_file")
-  assert.equal(chatCalls, 2)
-})
-
 test("请求体：null 与空 messages 都回 400，不抛 TypeError", async () => {
   const loader = await loaderFor()
   const nullResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
@@ -515,37 +426,6 @@ test("端到端：system 内容为数组时也进 prompt", async () => {
   assert.equal(fetchResponse.status, 200)
   const chatRequest = fakeUpstream.chats().at(-1)
   assert.match(chatRequest.body.dialogueInput.prompt, /系统规则甲/)
-})
-
-test("端到端：工具标记后的尾段正文不丢", async () => {
-  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
-    responseObject.writeHead(200, { "content-type": "text/event-stream" })
-    responseObject.write(frame('<tool_call>{"name":"read","arguments":{"path":"a.txt"}}</tool_call>后置说明', { finishReason: "stop" }))
-    responseObject.end()
-  })
-  const loader = await loaderFor()
-  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      model: "huoshan_deepseek_v4_1_flash",
-      stream: true,
-      messages: [{ role: "user", content: "读 a.txt" }],
-      tools: [
-        {
-          type: "function",
-          function: {
-            name: "read",
-            description: "读文件",
-            parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-          },
-        },
-      ],
-    }),
-  })
-  const rawText = await fetchResponse.text()
-  assert.match(rawText, /后置说明/)
-  assert.match(rawText, /tool_calls/)
 })
 
 test("模型目录：未登录时带 magpie.fellBack 标记", async () => {

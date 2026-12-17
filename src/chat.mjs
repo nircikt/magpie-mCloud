@@ -1,6 +1,6 @@
 import { UpstreamError, postChat, resolveFetch } from "./api.mjs"
 import { DEFAULT_BUDGET, MAX_BUDGET, MESSAGE_SEPARATOR, buildDialogue, buildSystemPrompt, contentToText, surrogateSafeHeadEnd, truncateOversizedMessage } from "./prompt.mjs"
-import { OVER_LIMIT_CODE, appendDelta, frameRenewsIdle, parseFrame, readSse } from "./protocol.mjs"
+import { AUTH_CODE, OVER_LIMIT_CODE, appendDelta, frameRenewsIdle, parseFrame, readSse } from "./protocol.mjs"
 import { prefixSummary } from "./summary.mjs"
 import { DEFAULT_TOOL_MANUAL_CHARS, TOOL_CALL_REMINDER, createMarkerSplitter, extractToolCalls } from "./tools.mjs"
 
@@ -78,6 +78,7 @@ export async function runTurn(opts) {
     messages,
     tools = [],
     system = "",
+    systemParts = [],
     thinking = false,
     webSearch = false,
     sessionId = "",
@@ -97,6 +98,7 @@ export async function runTurn(opts) {
   const fullDialogue = buildDialogue(messages, { budget: Number.POSITIVE_INFINITY })
   let budget = requestedBudget || Math.min(MAX_BUDGET, Math.max(DEFAULT_BUDGET, fullDialogue.length))
   let toolManualChars = DEFAULT_TOOL_MANUAL_CHARS
+  let agentManualChars = Number(opts.agentManualChars) || 12000
   let reminderUsed = false
   let cardRetryUsed = false
   let emptyRetryCount = 0
@@ -157,7 +159,10 @@ export async function runTurn(opts) {
     const dialogueShrank = trimmedLength < fullDialogue.length
     const budgetBinds = trimmedLength <= trimmedBudget
     const promptText = buildSystemPrompt({
-      system,
+      system: [
+        ...(Array.isArray(systemParts) ? systemParts : []).map((systemPart) => String(systemPart).slice(0, agentManualChars)),
+        system,
+      ].filter(Boolean).join("\n\n"),
       tools,
       currentTask: dialogueShrank || cardRetryUsed || reminderUsed ? currentTaskText : "",
       maxToolManualChars: toolManualChars,
@@ -190,13 +195,14 @@ export async function runTurn(opts) {
       throw streamError
     }
 
-    const holdsDeclaredTools = tools.length > 0 || opts.bridgeTools === true
+    const holdsDeclaredTools = tools.length > 0
     const holdsToolOutput = tools.length > 0 || opts.holdOutput === true
     const splitter = createMarkerSplitter({ enabled: true })
     let accumulatedText = ""
     let reasoning = ""
     let error = ""
     let code = ""
+    let status = 0
     let model = ""
     let returnedSessionId = ""
     let emitted = false
@@ -227,6 +233,7 @@ export async function runTurn(opts) {
       if (frame.error) {
         error = frame.error
         code = frame.code || ""
+        status = code === AUTH_CODE ? 401 : 0
       }
       if (frame.model && frame.model !== model) {
         model = frame.model
@@ -265,7 +272,8 @@ export async function runTurn(opts) {
       if (budgetBinds || dialogueShrank) {
         overLimitRetryCount++
         budget = Math.max(2000, Math.floor(budget / 2))
-        toolManualChars = Math.max(800, Math.floor(toolManualChars / 4))
+        toolManualChars = Math.max(200, Math.floor(toolManualChars / 4))
+        agentManualChars = Math.max(200, Math.floor(agentManualChars / 4))
         summarySkipped = true
         continue
       }
@@ -276,15 +284,13 @@ export async function runTurn(opts) {
 
     const fullResponseText = splitter.text
     let { calls, text, rejected, afterMarkers } = extractToolCalls(fullResponseText, tools)
-    const bridgeMarkers = opts.keepBridgeMarkers === true && !tools.length ? fullResponseText : ""
-    if (!tools.length && (calls.length || rejected.length)) {
-      const noticeText = bridgeMarkers
-        ? "（模型输出了工具调用标记，但工具名不在本轮声明的工具里，调用没有执行。）"
-        : "（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）"
-      text = `${text}${text ? "\n\n" : ""}${noticeText}`
+    const agentMarkers = opts.agentMode === true ? fullResponseText : ""
+    if (!tools.length && !opts.agentMode && (calls.length || rejected.length)) {
+      text = `${text}${text ? "\n\n" : ""}（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）`
       calls = []
       rejected = []
-    } else if (rejected.length && calls.length) {
+    }
+    if (rejected.length && calls.length) {
       text = `${text}${text ? "\n\n" : ""}（另有 ${rejected.length} 个工具调用没有执行：${rejected.join("；")}）`
     }
     const heldLooksBroken = BROKEN_MARKUP_PATTERN.test(heldOutput)
@@ -342,13 +348,14 @@ export async function runTurn(opts) {
       model,
       error,
       code,
+      status,
       card: card && !text.trim(),
       rejected,
       budget,
       promptText,
       dialogue,
       streamedText,
-      bridgeMarkers,
+      agentMarkers,
       rawText: fullResponseText,
       sessionId: returnedSessionId,
       droppedChars,
