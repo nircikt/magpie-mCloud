@@ -50,39 +50,72 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
     toolManual,
   ].filter(Boolean).join("\n\n")
 
-  async function run({ executeTurn, messages, context, onDelta, onReasoning, onModel, signal }) {
+  async function run({ executeTurn, messages, context, onDelta = () => {}, onReasoning = () => {}, onModel = () => {}, signal }) {
     const workingMessages = Array.isArray(messages) ? messages.map((entry) => ({ ...entry })) : []
     const additionalSystem = [agentPrompt]
-    let lastResult = null
     let toolRoundCount = 0
+    let malformedRetryCount = 0
     for (;;) {
       const turnResult = await executeTurn({
         messages: workingMessages,
         systemParts: additionalSystem,
         agentMode: true,
         holdOutput: true,
-        onDelta: toolRoundCount === 0 ? onDelta : () => {},
-        onReasoning: toolRoundCount === 0 ? onReasoning : () => {},
+        onDelta: (deltaText) => {
+          if (toolRoundCount === 0) onDelta(deltaText)
+        },
+        onReasoning: (reasoningDelta) => {
+          if (toolRoundCount === 0) onReasoning(reasoningDelta)
+        },
         onModel,
       })
-      lastResult = turnResult
-      const extracted = extractToolCalls(turnResult.agentMarkers || turnResult.text || "", toolDefinitions)
+      const rawOutput = turnResult.agentMarkers || turnResult.text || ""
+      const extracted = extractToolCalls(rawOutput, toolDefinitions)
       const calls = extracted.calls
-      const recognizedCall = (turnResult.agentMarkers || turnResult.text || "").includes("<tool_call")
-      if (turnResult.card || (!calls.length && !recognizedCall) || toolRoundCount >= maxRounds) {
-        if (turnResult.code === "upstream_truncated" && turnResult.streamedText) turnResult.text = turnResult.streamedText
+      const recognizedCall =
+        (turnResult.agentMarkers || turnResult.text || "").includes("<tool_call") ||
+        (turnResult.agentMarkers || turnResult.text || "").includes("<｜｜DSML｜｜") ||
+        (turnResult.agentMarkers || turnResult.text || "").includes("invoke name=")
+      if (turnResult.card || (!calls.length && !recognizedCall) || toolRoundCount >= maxRounds ) {
+        if (turnResult.code === "upstream_truncated") {
+          turnResult.text = turnResult.streamedText || turnResult.text || ""
+          turnResult.agentMarkers = turnResult.rawText || turnResult.agentMarkers || turnResult.text
+        }
         return { turnResult, exhausted: calls.length > 0 }
       }
-      if (!calls.length) {
+      if (!calls.length && (!recognizedCall || malformedRetryCount >= 2)) {
         return {
           turnResult: {
             ...turnResult,
-            text: "（模型请求了插件不认识的工具，本次没有执行。）",
+            text: `（模型请求了插件不认识的工具或工具调用格式错误，本次没有执行。）`,
+            rawToolOutput: rawOutput,
             streamedText: "",
             reasoning: "",
+            rawToolOutput: rawOutput,
           },
           exhausted: false,
         }
+      }
+      if (!calls.length) {
+        malformedRetryCount++
+        workingMessages.push({
+          role: "assistant",
+          content: rawOutput,
+        })
+        workingMessages.push({
+          role: "tool",
+          tool_call_id: `malformed_${malformedRetryCount}`,
+          name: "internal_tool_parser",
+          content:
+            "【工具结果 id=malformed_" + malformedRetryCount + " name=internal_tool_parser】\n" +
+            JSON.stringify({
+              ok: false,
+              error: "工具调用格式无法解析",
+              rawOutput: rawOutput.slice(0, 4000),
+              instruction: "请改用 <tool_call>{\"name\":\"工具名\",\"arguments\":{...}}</tool_call> 格式，只使用插件提供的工具名和参数键。",
+            }),
+        })
+        continue
       }
       toolRoundCount++
       workingMessages.push({

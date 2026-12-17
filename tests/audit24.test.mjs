@@ -105,7 +105,7 @@ test("B2：errorResponse 保留附件错误的 retryAfter", async () => {
   assert.equal(responseObject.headers.get("retry-after"), "45")
 })
 
-test("A3：流截断在工具标记中间时正文不重复且残标记不重发", async () => {
+test("A3：流截断在工具标记中间时内部层不泄漏残标记", async () => {
   const openMarker = "<tool_" + "call>"
   fakeUpstream.setChatHandler((_body, _request, response) => {
     response.writeHead(200, { "content-type": "text/event-stream" })

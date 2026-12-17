@@ -324,7 +324,7 @@ export async function runTurn(opts) {
       continue
     }
 
-    if (!error && !emitted && !card && !reasoning.trim() && !text.trim() && calls.length === 0 && rejected.length === 0 && emptyRetryCount < 2) {
+    if (!error && !emitted && !card && !reasoning.trim() && !text.trim() && calls.length === 0 && rejected.length === 0 && emptyRetryCount < 2 && !opts.agentMode) {
       emptyRetryCount++
       await sleepBeforeEmptyRetry(emptyRetryCount, signal)
       continue
@@ -337,7 +337,7 @@ export async function runTurn(opts) {
     if (truncated) {
       code = "upstream_truncated"
       truncatedNotice = "\n\n（上游提前断开：这轮回答没有收尾，可能不完整。再发一次即可。）"
-      onDelta(truncatedNotice)
+      if (!opts.agentMode) onDelta(truncatedNotice)
       streamedText += truncatedNotice
     }
 

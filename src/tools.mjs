@@ -325,6 +325,8 @@ const WRAPPER_PATTERN = /<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>/g
 const DSML_INVOKE_PATTERN = /<｜｜DSML｜｜\s*invoke\s+([^>]*?)>/g
 const DSML_PARAMETER_PATTERN = /<｜｜DSML｜｜\s*parameter\s+([^>]*?)>([\s\S]*?)<\/｜｜DSML｜｜\s*parameter>/g
 const DSML_INVOKE_CLOSE_PATTERN = /<\/｜｜DSML｜｜\s*invoke>/g
+const TEXT_INVOKE_PATTERN = /(?:^|\n)\s*(?:invoke|tool)\s+name="([^"]+)"\s*$/gm
+const TEXT_PARAMETER_PATTERN = /(?:^|\n)\s*([A-Za-z0-9_-]+)\s*[:=]\s*(.+)$/gm
 
 function dsmlAttribute(attributeText, name) {
   const match = attributeText.match(new RegExp(`${name}="([^"]*)"`, "i"))
@@ -369,6 +371,52 @@ export function expandDsmlToolCalls(sourceText) {
   return parts.join("")
 }
 
+function applyTextInvocations(sourceText) {
+  const invocations = extractTextInvocations(sourceText).filter((invocation) => invocation.matched)
+  if (!invocations.length) return sourceText
+  const parts = []
+  let cursor = 0
+  for (const invocation of invocations) {
+    parts.push(sourceText.slice(cursor, invocation.start))
+    parts.push(`${MARKER_OPEN}${JSON.stringify({ name: invocation.name, arguments: invocation.arguments })}${MARKER_CLOSE}`)
+    cursor = invocation.end
+  }
+  parts.push(sourceText.slice(cursor))
+  return parts.join("")
+}
+
+function extractTextInvocations(sourceText) {
+  const invocations = []
+  for (const invokeMatch of String(sourceText ?? "").matchAll(TEXT_INVOKE_PATTERN)) {
+    const name = invokeMatch[1]
+    if (!name) continue
+    const endIndex = invokeMatch.index + invokeMatch[0].length
+    let endCursor = endIndex
+    const args = {}
+    for (;;) {
+      TEXT_PARAMETER_PATTERN.lastIndex = endCursor
+      const parameterMatch = TEXT_PARAMETER_PATTERN.exec(sourceText)
+      if (!parameterMatch) break
+      if (parameterMatch.index !== endCursor && sourceText.slice(endCursor, parameterMatch.index).trim()) break
+      const argumentName = parameterMatch[1]
+      if (!/^(name|args|arguments|tool)$/i.test(argumentName)) {
+        args[argumentName] = decodeDsmlValue(parameterMatch[2])
+        endCursor = parameterMatch.index + parameterMatch[0].length
+        continue
+      }
+      endCursor = parameterMatch.index + parameterMatch[0].length
+    }
+    invocations.push({
+      name,
+      arguments: args,
+      start: invokeMatch.index,
+      end: endCursor,
+      matched: endCursor > endIndex,
+    })
+  }
+  return invocations
+}
+
 export function expandToolMarkerWrappers(sourceText) {
   const expandedParts = []
   let cursor = 0
@@ -388,14 +436,17 @@ export function expandToolMarkerWrappers(sourceText) {
 }
 
 export function extractToolCalls(text, tools) {
-  const sourceText = expandDsmlToolCalls(text)
+  const plainSourceText = expandToolMarkerWrappers(expandDsmlToolCalls(text))
+  const sourceText = plainSourceText.includes(MARKER_OPEN)
+    ? plainSourceText
+    : applyTextInvocations(plainSourceText)
   const expandedSource = expandToolMarkerWrappers(sourceText)
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
   const strippedText = stripAdjacentWrappers(expandedSource)
   if (!strippedText.includes(MARKER_OPEN.slice(0, -1)))
-    return { calls: [], text: strippedText, rejected: [], afterMarkers: "" }
+    return { calls: [], text: strippedText, rejected: [], afterMarkers: "", rawText: String(text ?? "") }
 
   const calls = []
   const rejected = []
@@ -494,7 +545,7 @@ export function extractToolCalls(text, tools) {
   remainingText += afterMarkers
   remainingText = remainingText.replace(/\n{3,}/g, "\n\n").trim()
 
-  return { calls, text: remainingText, rejected, afterMarkers }
+  return { calls, text: remainingText, rejected, afterMarkers, rawText: String(text ?? "") }
 }
 
 export function validateArguments(argsJson, tools, name) {

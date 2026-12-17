@@ -666,12 +666,10 @@ export const LingxiPlugin = async (input, options) => {
                 onModel: (realModel) => { if (realModel) streamModel = realModel },
                 signal: abortController.signal,
               })
-              if (!wantsStream) return buildFinalResponse(agentOutcome.turnResult)
               const turnResult = agentOutcome.turnResult
               if (turnResult.error) return buildFinalResponse(turnResult)
-              if (turnResult.card && !String(turnResult.text || "").trim()) {
-                return buildFinalResponse(turnResult)
-              }
+              if (turnResult.card && !String(turnResult.text || "").trim()) return buildFinalResponse(turnResult)
+              if (!wantsStream) return buildFinalResponse(turnResult)
               if (!String(turnResult.text || "").trim() && !String(turnResult.reasoning || "").trim()) {
                 return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
               }
