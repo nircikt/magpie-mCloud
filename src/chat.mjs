@@ -283,7 +283,7 @@ export async function runTurn(opts) {
     if (flushedTail) heldOutput += flushedTail
 
     const fullResponseText = splitter.text
-    let { calls, text, rejected, afterMarkers } = extractToolCalls(fullResponseText, tools)
+    let { calls, text, rejected, afterMarkers, rawText } = extractToolCalls(fullResponseText, tools)
     const agentMarkers = opts.agentMode === true ? fullResponseText : ""
     if (!tools.length && !opts.agentMode && (calls.length || rejected.length)) {
       text = `${text}${text ? "\n\n" : ""}（模型输出了工具调用标记，但本次请求没有声明工具，调用没有执行。）`
@@ -356,7 +356,7 @@ export async function runTurn(opts) {
       dialogue,
       streamedText,
       agentMarkers,
-      rawText: fullResponseText,
+      rawText: rawText,
       sessionId: returnedSessionId,
       droppedChars,
       afterMarkers,
