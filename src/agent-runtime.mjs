@@ -1,6 +1,18 @@
 import { extractToolCalls, normalizeClientTools, renderToolManual } from "./tools.mjs"
 
 const DEFAULT_MAX_ROUNDS = 8
+const THINKING_OPENER_PATTERN =
+  /^(?:the user (?:asks|wants|is asking|question)|user asks|the question (?:asks|is)|this is a question|is this question|according to the (?:rules|instructions|system)|the system prompt|we need to|i need to|let\s+me|okay,? let|first,? i|用户问|用户想|用户想要|问题问|这是一个关于|根据规则|根据系统提示|我需要|让我|首先我|我们要)/i
+const THINKING_CUE_PATTERN =
+  /\b(?:the user|user asks|system prompt|according to the rules|i should|we should|i need to|we need to|i must|we must|cannot fabricate|must not fabricate|knowledge base|final answer)\b|用户问|用户想|系统提示|不能编造|不得编造|知识背景|知识库|最终答复|我应该|我需要|上下文/i
+const TOOL_RESULT_PATTERN = /^【工具结果|^\{\"ok\"|^\{\"ok\":/
+
+function looksLikeThinking(text) {
+  const normalized = String(text ?? "").trim()
+  if (!normalized || normalized.length < 80) return false
+  if (TOOL_RESULT_PATTERN.test(normalized)) return false
+  return THINKING_OPENER_PATTERN.test(normalized.slice(0, 200)) && THINKING_CUE_PATTERN.test(normalized)
+}
 
 function toolResultText(callEntry, result) {
   const rendered = result && typeof result === "object" && !Array.isArray(result) && typeof result.text === "string"
@@ -55,6 +67,7 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
     const additionalSystem = [agentPrompt]
     let toolRoundCount = 0
     let malformedRetryCount = 0
+    let finalAnswerRetryCount = 0
     for (;;) {
       const turnResult = await executeTurn({
         messages: workingMessages,
@@ -77,14 +90,43 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
         (turnResult.agentMarkers || turnResult.text || "").includes("<tool_call") ||
         (turnResult.agentMarkers || turnResult.text || "").includes("<｜｜DSML｜｜") ||
         (turnResult.agentMarkers || turnResult.text || "").includes("invoke name=")
-      if (turnResult.card || (!calls.length && !recognizedCall) || toolRoundCount >= maxRounds ) {
+      if (!turnResult.error && !turnResult.card && !calls.length && !recognizedCall && looksLikeThinking(turnResult.text)) {
+        if (finalAnswerRetryCount >= 2) {
+          return {
+            turnResult: {
+              ...turnResult,
+              text: "（模型连续输出思考过程，未给出最终答复。）",
+              streamedText: "",
+              reasoning: "",
+            },
+            exhausted: false,
+          }
+        }
+        finalAnswerRetryCount++
+        workingMessages.push({
+          role: "assistant",
+          content: String(turnResult.text || ""),
+        })
+        workingMessages.push({
+          role: "tool",
+          tool_call_id: `final_answer_${finalAnswerRetryCount}`,
+          name: "internal_final_answer",
+          content: "【工具结果 id=final_" + finalAnswerRetryCount + " name=internal_final_answer】\n" + JSON.stringify({
+            ok: false,
+            error: "上一轮是思考过程，不是最终答复",
+            instruction: "请保持用户语言，直接给出面向用户的最终答复。不要输出分析、规则复述、自我对话或思考过程。",
+          }),
+        })
+        continue
+      }
+      if (turnResult.card || !calls.length || toolRoundCount >= maxRounds) {
         if (turnResult.code === "upstream_truncated") {
           turnResult.text = turnResult.streamedText || turnResult.text || ""
           turnResult.agentMarkers = turnResult.rawText || turnResult.agentMarkers || turnResult.text
         }
         return { turnResult, exhausted: calls.length > 0 }
       }
-      if (!calls.length && (!recognizedCall || malformedRetryCount >= 2)) {
+      if (!calls.length && recognizedCall && malformedRetryCount >= 2) {
         return {
           turnResult: {
             ...turnResult,
@@ -97,7 +139,7 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
           exhausted: false,
         }
       }
-      if (!calls.length) {
+      if (!calls.length && recognizedCall) {
         malformedRetryCount++
         workingMessages.push({
           role: "assistant",

@@ -44,3 +44,47 @@ test("agent runtime has tool names in its prompt", () => {
   assert.match(runtime.prompt, /file_read/)
   assert.deepEqual(runtime.toolNames, ["file_read"])
 })
+
+test("agent runtime retries when upstream returns thinking as text", async () => {
+  let turnNumber = 0
+  const runtime = createAgentRuntime({ hostTools: tools })
+  const outcome = await runtime.run({
+    executeTurn() {
+      turnNumber++
+      if (turnNumber === 1) {
+        return Promise.resolve({
+          text: "The user asks in Chinese. This is a question about general knowledge. According to the rules, I should answer carefully.",
+          agentMarkers: "",
+          streamedText: "",
+          reasoning: "",
+        })
+      }
+      return Promise.resolve({ text: "可以继续领取的渠道主要来自云电脑官方活动页。", streamedText: "", reasoning: "" })
+    },
+    messages: [{ role: "user", content: "还有哪些渠道有免费的云电脑可以领取" }],
+    context: {},
+  })
+  assert.equal(turnNumber, 2)
+  assert.equal(outcome.turnResult.text, "可以继续领取的渠道主要来自云电脑官方活动页。")
+})
+
+test("agent runtime never returns leaked thinking after repeated leaks", async () => {
+  let turnNumber = 0
+  const runtime = createAgentRuntime({ hostTools: tools })
+  const outcome = await runtime.run({
+    executeTurn() {
+      turnNumber++
+      return Promise.resolve({
+        text: "用户问的是免费云电脑渠道。根据规则，我应该先判断问题是否属于移动云盘业务，并避免编造渠道信息。".repeat(2),
+        agentMarkers: "",
+        streamedText: "",
+        reasoning: "",
+      })
+    },
+    messages: [{ role: "user", content: "还有哪些渠道有免费的云电脑可以领取" }],
+    context: {},
+  })
+  assert.equal(turnNumber, 3)
+  assert.doesNotMatch(outcome.turnResult.text, /用户问的是免费云电脑渠道/)
+  assert.match(outcome.turnResult.text, /连续输出思考过程/)
+})

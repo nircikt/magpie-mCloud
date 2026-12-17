@@ -167,6 +167,49 @@ test("端到端：流式请求 → SSE 分片，最后 [DONE]", async () => {
   assert.equal(finishReason, "stop")
 })
 
+test("端到端：流式思考只进 reasoning_content，不混入正文", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(frame("", { reasoningContent: "先分析一下" }))
+    responseObject.write(frame("最终答复", { finishReason: "stop" }))
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "blian_qwen38_max", stream: true, thinking: true, messages: [{ role: "user", content: "回答问题" }] }),
+  })
+  assert.equal(fetchResponse.status, 200)
+  const rawText = await fetchResponse.text()
+  const sseEvents = rawText
+    .split("\n\n")
+    .filter((sseLine) => sseLine.startsWith("data: ") && !sseLine.includes("[DONE]"))
+    .map((sseLine) => JSON.parse(sseLine.slice(6)))
+  const streamedText = sseEvents.map((sseEvent) => sseEvent.choices?.[0]?.delta?.content || "").join("")
+  const streamedReasoning = sseEvents.map((sseEvent) => sseEvent.choices?.[0]?.delta?.reasoning_content || "").join("")
+  assert.equal(streamedText, "最终答复")
+  assert.equal(streamedReasoning, "先分析一下")
+})
+
+test("端到端：未开启思考时不回传 reasoning_content", async () => {
+  fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    responseObject.write(frame("", { reasoningContent: "不应外传的分析" }))
+    responseObject.write(frame("最终答复", { finishReason: "stop" }))
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  const fetchResponse = await loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "huoshan_deepseek_v4_1_flash", stream: false, messages: [{ role: "user", content: "回答问题" }] }),
+  })
+  const responseBody = await fetchResponse.json()
+  assert.equal(responseBody.choices[0].message.content, "最终答复")
+  assert.equal(responseBody.choices[0].message.reasoning_content, undefined)
+})
+
 test("端到端：模型切换走账号级接口，请求体里没有 model 字段", async () => {
   fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
     responseObject.writeHead(200, { "content-type": "text/event-stream" })

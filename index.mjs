@@ -603,6 +603,7 @@ export const LingxiPlugin = async (input, options) => {
               .map((messageEntry) => contentToText(messageEntry.content))
               .filter(Boolean)
               .join("\n\n")
+            const thinkingRequested = thinkingEnabled({ body: parsedBody }) && modelCapabilitiesResult.thinking
             const executeTurn = async ({ messages, systemParts = [], agentMode = false, onDelta = () => {}, onReasoning = () => {}, onModel = () => {} }) => {
               if (resolvedModelType) {
                 await ensureModel({ authorization: credential.authorization, modelType: resolvedModelType, signal: abortController.signal })
@@ -616,7 +617,7 @@ export const LingxiPlugin = async (input, options) => {
                 system: initialSystemText,
                 systemParts,
                 agentMode,
-                thinking: thinkingEnabled({ body: parsedBody }) && modelCapabilitiesResult.thinking,
+                thinking: thinkingRequested,
                 webSearch: webSearchEnabled({ body: parsedBody }) && modelCapabilitiesResult.search,
                 budget: budgetForModelInputLimit(cachedModelInputLimit({ authorization: credential.authorization, modelType: resolvedModelType })),
                 signal: abortController.signal,
@@ -642,7 +643,8 @@ export const LingxiPlugin = async (input, options) => {
               if (turnResult.card && !String(turnResult.text || "").trim()) {
                 return jsonError(400, "上游把这句话当成了功能请求，返回了推荐卡片（没有真正回答）。换个说法再试一次。", CODES.invalidRequest, undefined, KEPT_HEADER)
               }
-              if (!String(turnResult.text || "").trim() && !String(turnResult.reasoning || "").trim()) {
+              const visibleReasoning = thinkingRequested ? String(turnResult.reasoning || "") : ""
+              if (!String(turnResult.text || "").trim() && !visibleReasoning.trim()) {
                 return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
               }
               return sendJson({
@@ -652,7 +654,7 @@ export const LingxiPlugin = async (input, options) => {
                 model: turnResult.model || modelId || resolvedModelType,
                 choices: [{
                   index: 0,
-                  message: { role: "assistant", content: turnResult.text || "", ...(turnResult.reasoning ? { reasoning_content: turnResult.reasoning } : {}) },
+                  message: { role: "assistant", content: turnResult.text || "", ...(visibleReasoning ? { reasoning_content: visibleReasoning } : {}) },
                   finish_reason: turnResult.code === "upstream_truncated" ? "length" : "stop",
                 }],
                 usage: usageOf(turnResult),
@@ -670,7 +672,8 @@ export const LingxiPlugin = async (input, options) => {
               if (turnResult.error) return buildFinalResponse(turnResult)
               if (turnResult.card && !String(turnResult.text || "").trim()) return buildFinalResponse(turnResult)
               if (!wantsStream) return buildFinalResponse(turnResult)
-              if (!String(turnResult.text || "").trim() && !String(turnResult.reasoning || "").trim()) {
+              const visibleReasoning = thinkingRequested ? String(turnResult.reasoning || "") : ""
+              if (!String(turnResult.text || "").trim() && !visibleReasoning.trim()) {
                 return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
               }
               const stream = new ReadableStream({
@@ -680,7 +683,7 @@ export const LingxiPlugin = async (input, options) => {
                     streamController.enqueue(textEncoder.encode(`data: ${JSON.stringify({ id: messageId, object: "chat.completion.chunk", created, model: streamModel, choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }] })}\n\n`))
                   }
                   sendFrame({ role: "assistant", content: "" })
-                  if (turnResult.reasoning) sendFrame({ content: turnResult.reasoning })
+                  if (visibleReasoning) sendFrame({ reasoning_content: visibleReasoning })
                   sendFrame({ content: turnResult.text || "" })
                   sendFrame({}, turnResult.code === "upstream_truncated" ? "length" : "stop")
                   streamController.enqueue(textEncoder.encode("data: [DONE]\n\n"))
