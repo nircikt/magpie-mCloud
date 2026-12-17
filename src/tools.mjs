@@ -286,7 +286,7 @@ function stripAdjacentWrappers(sourceText) {
   return sourceText
     .replace(/<tool_calls\s*>(?=\s*<tool_call>)/gi, "")
     .replace(/(<\/tool_call>)\s*<\/tool_calls\s*>/gi, "$1")
-    .replace(/<\/?｜｜DSML｜｜\s*\/?calls>/g, "")
+    .replace(/<\/?｜｜DSML｜｜[^>]*>/g, "")
 }
 
 function topLevelJsonObjects(sourceText) {
@@ -435,8 +435,28 @@ export function expandToolMarkerWrappers(sourceText) {
   return expandedParts.join("")
 }
 
+function closeUnclosedToolMarkers(sourceText) {
+  if (sourceText.includes(MARKER_CLOSE)) return sourceText
+  const openIndex = sourceText.lastIndexOf(MARKER_OPEN)
+  if (openIndex < 0) return sourceText
+  const bodyStart = openIndex + MARKER_OPEN.length
+  const objects = topLevelJsonObjects(sourceText.slice(bodyStart))
+  if (!objects.length) return sourceText
+  const objectText = objects[0]
+  let parsedCall = null
+  try {
+    parsedCall = JSON.parse(objectText)
+  } catch {
+    return sourceText
+  }
+  if (!parsedCall || typeof parsedCall !== "object" || Array.isArray(parsedCall)) return sourceText
+  const objectEnd = bodyStart + sourceText.slice(bodyStart).indexOf(objectText) + objectText.length
+  const tailText = sourceText.slice(objectEnd).replace(/<｜｜DSML｜｜[\s\S]*$/g, "").trim()
+  return `${sourceText.slice(0, objectEnd)}${MARKER_CLOSE}${tailText}`
+}
+
 export function extractToolCalls(text, tools) {
-  const plainSourceText = expandToolMarkerWrappers(expandDsmlToolCalls(text))
+  const plainSourceText = expandToolMarkerWrappers(closeUnclosedToolMarkers(expandDsmlToolCalls(text)))
   const sourceText = plainSourceText.includes(MARKER_OPEN)
     ? plainSourceText
     : applyTextInvocations(plainSourceText)
