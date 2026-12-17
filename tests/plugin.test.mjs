@@ -167,6 +167,42 @@ test("端到端：流式请求 → SSE 分片，最后 [DONE]", async () => {
   assert.equal(finishReason, "stop")
 })
 
+test("端到端：长正文在收尾前开始流式发送", async () => {
+  let releaseUpstream
+  fakeUpstream.setChatHandler(async (_requestBody, _requestObject, responseObject) => {
+    responseObject.writeHead(200, { "content-type": "text/event-stream" })
+    for (let frameIndex = 0; frameIndex < 8; frameIndex++) {
+      responseObject.write(frame("第一段".repeat(30)))
+    }
+    await new Promise((resolve) => {
+      releaseUpstream = resolve
+    })
+    responseObject.write(stopFrame())
+    responseObject.end()
+  })
+  const loader = await loaderFor()
+  const fetchPromise = loader.fetch(`${loader.baseURL}/chat/completions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "huoshan_deepseek_v4_1_flash", stream: true, messages: [{ role: "user", content: "写一段长回答" }] }),
+  })
+  const response = await Promise.race([
+    fetchPromise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("response did not start before upstream finish")), 800)),
+  ])
+  assert.equal(response.status, 200)
+  releaseUpstream()
+  const rawText = await response.text()
+  assert.match(rawText, /第一段/)
+  assert.ok(rawText.trimEnd().endsWith("[DONE]"))
+  const contentFrames = rawText
+    .split("\n\n")
+    .filter((sseLine) => sseLine.startsWith("data: ") && !sseLine.includes("[DONE]"))
+    .map((sseLine) => JSON.parse(sseLine.slice(6)))
+    .filter((sseEvent) => sseEvent.choices?.[0]?.delta?.content)
+  assert.ok(contentFrames.length >= 2, "长正文应分成多个流式内容帧")
+})
+
 test("端到端：流式思考只进 reasoning_content，不混入正文", async () => {
   fakeUpstream.setChatHandler((_requestBody, _requestObject, responseObject) => {
     responseObject.writeHead(200, { "content-type": "text/event-stream" })

@@ -1,6 +1,8 @@
 import { extractToolCalls, normalizeClientTools, renderToolManual } from "./tools.mjs"
 
 const DEFAULT_MAX_ROUNDS = 8
+const STREAM_PEEK_CHARS = 400
+const STREAM_MARKER_PATTERN = /<tool_call|<｜｜DSML｜｜|invoke name=/
 const THINKING_OPENER_PATTERN =
   /^(?:the user (?:asks|wants|is asking|question)|user asks|the question (?:asks|is)|this is a question|is this question|according to the (?:rules|instructions|system)|the system prompt|we need to|i need to|let\s+me|okay,? let|first,? i|用户问|用户想|用户想要|问题问|这是一个关于|根据规则|根据系统提示|我需要|让我|首先我|我们要)/i
 const THINKING_CUE_PATTERN =
@@ -12,6 +14,10 @@ function looksLikeThinking(text) {
   if (!normalized || normalized.length < 80) return false
   if (TOOL_RESULT_PATTERN.test(normalized)) return false
   return THINKING_OPENER_PATTERN.test(normalized.slice(0, 200)) && THINKING_CUE_PATTERN.test(normalized)
+}
+
+function streamUnsafe(text) {
+  return STREAM_MARKER_PATTERN.test(text) || looksLikeThinking(text)
 }
 
 function toolResultText(callEntry, result) {
@@ -62,23 +68,46 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
     toolManual,
   ].filter(Boolean).join("\n\n")
 
-  async function run({ executeTurn, messages, context, onDelta = () => {}, onReasoning = () => {}, onModel = () => {}, signal }) {
+  async function run({ executeTurn, messages, context, onDelta = null, onReasoning = null, onTurnStart = null, onModel = () => {}, signal }) {
     const workingMessages = Array.isArray(messages) ? messages.map((entry) => ({ ...entry })) : []
     const additionalSystem = [agentPrompt]
+    const streamEnabled = typeof onDelta === "function"
     let toolRoundCount = 0
     let malformedRetryCount = 0
     let finalAnswerRetryCount = 0
     for (;;) {
+      let streamedTurnText = ""
+      let pendingStreamText = ""
+      let streamReleased = false
+      let streamBlocked = false
+      if (typeof onTurnStart === "function") onTurnStart()
       const turnResult = await executeTurn({
         messages: workingMessages,
         systemParts: additionalSystem,
         agentMode: true,
         holdOutput: true,
         onDelta: (deltaText) => {
-          if (toolRoundCount === 0) onDelta(deltaText)
+          if (!streamEnabled || !deltaText || streamBlocked) return
+          if (streamReleased) {
+            onDelta(deltaText)
+            streamedTurnText += deltaText
+            return
+          }
+          pendingStreamText += deltaText
+          if (streamUnsafe(pendingStreamText)) {
+            streamBlocked = true
+            pendingStreamText = ""
+            return
+          }
+          if (pendingStreamText.length >= STREAM_PEEK_CHARS) {
+            streamReleased = true
+            onDelta(pendingStreamText)
+            streamedTurnText += pendingStreamText
+            pendingStreamText = ""
+          }
         },
         onReasoning: (reasoningDelta) => {
-          if (toolRoundCount === 0) onReasoning(reasoningDelta)
+          if (typeof onReasoning === "function") onReasoning(reasoningDelta)
         },
         onModel,
       })
@@ -98,6 +127,7 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
               text: "（模型连续输出思考过程，未给出最终答复。）",
               streamedText: "",
               reasoning: "",
+              visibleText: "",
             },
             exhausted: false,
           }
@@ -120,10 +150,16 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
         continue
       }
       if (turnResult.card || !calls.length || toolRoundCount >= maxRounds) {
+        if (streamEnabled && !streamBlocked && pendingStreamText) {
+          onDelta(pendingStreamText)
+          streamedTurnText += pendingStreamText
+          pendingStreamText = ""
+        }
         if (turnResult.code === "upstream_truncated") {
           turnResult.text = turnResult.streamedText || turnResult.text || ""
           turnResult.agentMarkers = turnResult.rawText || turnResult.agentMarkers || turnResult.text
         }
+        turnResult.visibleText = streamedTurnText
         return { turnResult, exhausted: calls.length > 0 }
       }
       if (!calls.length && recognizedCall && malformedRetryCount >= 2) {
@@ -135,6 +171,7 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
             streamedText: "",
             reasoning: "",
             rawToolOutput: rawOutput,
+            visibleText: "",
           },
           exhausted: false,
         }
@@ -159,6 +196,11 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
             }),
         })
         continue
+      }
+      if (streamEnabled && !streamBlocked && pendingStreamText) {
+        onDelta(pendingStreamText)
+        streamedTurnText += pendingStreamText
+        pendingStreamText = ""
       }
       toolRoundCount++
       workingMessages.push({

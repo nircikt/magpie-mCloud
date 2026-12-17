@@ -661,39 +661,142 @@ export const LingxiPlugin = async (input, options) => {
               })
             }
             try {
-              const agentOutcome = await agentRuntime.run({
+              const textEncoder = new TextEncoder()
+              const streamHeaders = { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" }
+              const encodeStreamFrame = (deltaObject, finishReason = null) =>
+                textEncoder.encode(`data: ${JSON.stringify({ id: messageId, object: "chat.completion.chunk", created, model: streamModel, choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }] })}\n\n`)
+              const finalSseResponse = (turnResult) => {
+                const visibleReasoning = thinkingRequested ? String(turnResult.reasoning || "") : ""
+                const stream = new ReadableStream({
+                  start(streamController) {
+                    streamController.enqueue(encodeStreamFrame({ role: "assistant", content: "" }))
+                    if (visibleReasoning) streamController.enqueue(encodeStreamFrame({ reasoning_content: visibleReasoning }))
+                    streamController.enqueue(encodeStreamFrame({ content: turnResult.text || "" }))
+                    streamController.enqueue(encodeStreamFrame({}, turnResult.code === "upstream_truncated" ? "length" : "stop"))
+                    streamController.enqueue(textEncoder.encode("data: [DONE]\n\n"))
+                    streamController.close()
+                  },
+                  cancel() {
+                    abortController.abort()
+                  },
+                })
+                return new Response(stream, { status: 200, headers: streamHeaders })
+              }
+              if (!wantsStream) {
+                const agentOutcome = await agentRuntime.run({
+                  executeTurn,
+                  messages: turnMessages,
+                  context: turnContext,
+                  onModel: (realModel) => { if (realModel) streamModel = realModel },
+                  signal: abortController.signal,
+                })
+                return buildFinalResponse(agentOutcome.turnResult)
+              }
+
+              const pendingEvents = []
+              let firstEventResolve
+              let firstEventSettled = false
+              const firstEvent = new Promise((resolve) => {
+                firstEventResolve = resolve
+              })
+              let streamController = null
+              let streamStarted = false
+              let streamClosed = false
+              const sendLiveFrame = (deltaObject, finishReason = null) => {
+                if (!streamStarted || streamClosed) {
+                  pendingEvents.push({ deltaObject, finishReason })
+                  return
+                }
+                streamController.enqueue(encodeStreamFrame(deltaObject, finishReason))
+              }
+              const sendLiveDelta = (deltaText) => {
+                if (!deltaText) return
+                sendLiveFrame({ content: deltaText })
+                if (!firstEventSettled) {
+                  firstEventSettled = true
+                  firstEventResolve()
+                }
+              }
+              const sendLiveReasoning = (reasoningDelta) => {
+                if (!thinkingRequested || !reasoningDelta) return
+                sendLiveFrame({ reasoning_content: reasoningDelta })
+                if (!firstEventSettled) {
+                  firstEventSettled = true
+                  firstEventResolve()
+                }
+              }
+              const agentTask = agentRuntime.run({
                 executeTurn,
                 messages: turnMessages,
                 context: turnContext,
+                onDelta: sendLiveDelta,
+                onReasoning: sendLiveReasoning,
                 onModel: (realModel) => { if (realModel) streamModel = realModel },
                 signal: abortController.signal,
               })
-              const turnResult = agentOutcome.turnResult
-              if (turnResult.error) return buildFinalResponse(turnResult)
-              if (turnResult.card && !String(turnResult.text || "").trim()) return buildFinalResponse(turnResult)
-              if (!wantsStream) return buildFinalResponse(turnResult)
-              const visibleReasoning = thinkingRequested ? String(turnResult.reasoning || "") : ""
-              if (!String(turnResult.text || "").trim() && !visibleReasoning.trim()) {
-                return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
+              const firstOutcome = await Promise.race([
+                firstEvent.then(() => ({ type: "event" })),
+                agentTask.then(
+                  (agentOutcome) => ({ type: "done", agentOutcome }),
+                  (agentError) => ({ type: "error", agentError }),
+                ),
+              ])
+              if (firstOutcome.type === "error") return errorResponse(firstOutcome.agentError)
+              if (firstOutcome.type === "done") {
+                const turnResult = firstOutcome.agentOutcome.turnResult
+                if (turnResult.error) return buildFinalResponse(turnResult)
+                if (turnResult.card && !String(turnResult.text || "").trim()) return buildFinalResponse(turnResult)
+                const visibleReasoning = thinkingRequested ? String(turnResult.reasoning || "") : ""
+                if (!String(turnResult.text || "").trim() && !visibleReasoning.trim()) {
+                  return jsonError(502, "上游返回空正文：这轮没有生成内容，也没有报错。请再试一次。", CODES.emptyContent, undefined, KEPT_HEADER)
+                }
+                return finalSseResponse(turnResult)
               }
-              const stream = new ReadableStream({
-                start(streamController) {
-                  const textEncoder = new TextEncoder()
-                  const sendFrame = (deltaObject, finishReason = null) => {
-                    streamController.enqueue(textEncoder.encode(`data: ${JSON.stringify({ id: messageId, object: "chat.completion.chunk", created, model: streamModel, choices: [{ index: 0, delta: deltaObject, finish_reason: finishReason }] })}\n\n`))
-                  }
-                  sendFrame({ role: "assistant", content: "" })
-                  if (visibleReasoning) sendFrame({ reasoning_content: visibleReasoning })
-                  sendFrame({ content: turnResult.text || "" })
-                  sendFrame({}, turnResult.code === "upstream_truncated" ? "length" : "stop")
+
+              const finishLiveStream = (agentOutcome) => {
+                if (streamClosed) return
+                const turnResult = agentOutcome.turnResult
+                const visibleReasoning = thinkingRequested ? String(turnResult.reasoning || "") : ""
+                if (turnResult.error || (turnResult.card && !String(turnResult.text || "").trim()) || (!String(turnResult.text || "").trim() && !visibleReasoning.trim())) {
+                  const message = turnResult.error || (turnResult.card ? "上游把这句话当成了功能请求，返回了推荐卡片。" : "上游返回空正文：这轮没有生成内容。")
+                  streamController.enqueue(textEncoder.encode(`data: ${JSON.stringify({ error: { message: String(message), code: turnResult.code || CODES.emptyContent } })}\n\n`))
+                  streamController.enqueue(encodeStreamFrame({}, "error"))
                   streamController.enqueue(textEncoder.encode("data: [DONE]\n\n"))
                   streamController.close()
+                  streamClosed = true
+                  return
+                }
+                const remainingText = String(turnResult.text || "").slice(String(turnResult.visibleText || "").length)
+                if (remainingText) streamController.enqueue(encodeStreamFrame({ content: remainingText }))
+                streamController.enqueue(encodeStreamFrame({}, turnResult.code === "upstream_truncated" ? "length" : "stop"))
+                streamController.enqueue(textEncoder.encode("data: [DONE]\n\n"))
+                streamController.close()
+                streamClosed = true
+              }
+              const failLiveStream = (agentError) => {
+                if (streamClosed) return
+                streamController.enqueue(textEncoder.encode(`data: ${JSON.stringify({ error: { message: String(agentError?.message || agentError), code: CODES.upstreamError } })}\n\n`))
+                streamController.enqueue(encodeStreamFrame({}, "error"))
+                streamController.enqueue(textEncoder.encode("data: [DONE]\n\n"))
+                streamController.close()
+                streamClosed = true
+              }
+              const stream = new ReadableStream({
+                start(controller) {
+                  streamController = controller
+                  streamStarted = true
+                  controller.enqueue(encodeStreamFrame({ role: "assistant", content: "" }))
+                  for (const pendingEvent of pendingEvents) {
+                    controller.enqueue(encodeStreamFrame(pendingEvent.deltaObject, pendingEvent.finishReason))
+                  }
+                  pendingEvents.length = 0
+                  agentTask.then(finishLiveStream, failLiveStream)
                 },
                 cancel() {
                   abortController.abort()
                 },
               })
-              return new Response(stream, { status: 200, headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache", connection: "keep-alive" } })
+              return new Response(stream, { status: 200, headers: streamHeaders })
             } catch (errorObject) {
               return errorResponse(errorObject)
             } finally {

@@ -49,6 +49,8 @@ Provider plugin for the China Mobile Cloud Disk AI named Lingxi. Read [docs/prot
 node --test
 node tools/check.mjs
 node tools/gen-package.mjs
+node tools/contract-diff.mjs "D:\magpie\magpie.exe"
+node tools/verify-release.mjs .
 ```
 
 ## Limits

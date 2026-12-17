@@ -88,3 +88,28 @@ test("agent runtime never returns leaked thinking after repeated leaks", async (
   assert.doesNotMatch(outcome.turnResult.text, /用户问的是免费云电脑渠道/)
   assert.match(outcome.turnResult.text, /连续输出思考过程/)
 })
+
+test("agent runtime does not stream a thinking turn before retry", async () => {
+  let turnNumber = 0
+  const emittedTexts = []
+  const runtime = createAgentRuntime({ hostTools: tools })
+  const outcome = await runtime.run({
+    executeTurn({ onDelta }) {
+      turnNumber++
+      if (turnNumber === 1) {
+        const thinkingText = "The user asks in Chinese. According to the rules, I should analyze the request before answering."
+        onDelta(thinkingText)
+        return Promise.resolve({ text: thinkingText, agentMarkers: "", streamedText: "", reasoning: "" })
+      }
+      const finalText = "这是最终答复。"
+      onDelta(finalText)
+      return Promise.resolve({ text: finalText, streamedText: "", reasoning: "" })
+    },
+    messages: [{ role: "user", content: "回答问题" }],
+    context: {},
+    onDelta: (deltaText) => emittedTexts.push(deltaText),
+  })
+  assert.equal(turnNumber, 2)
+  assert.equal(emittedTexts.join(""), "这是最终答复。")
+  assert.equal(outcome.turnResult.visibleText, "这是最终答复。")
+})

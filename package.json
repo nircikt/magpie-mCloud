@@ -1,6 +1,6 @@
 {
   "name": "magpie-mCloud",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "description": "magpie provider for 中国移动云盘「灵犀」AI：浏览器、App 扫码、手机号+短信、粘贴令牌四条登录路；流式对话、深度思考/联网开关、本机文件/命令与 GitHub 工具。",
   "type": "module",
   "main": "./index.mjs",
