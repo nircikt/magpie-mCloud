@@ -17,7 +17,7 @@ Local agent tools run inside the plugin. The model calls a tool with `<tool_call
 | Browser | Controlled Chrome or Edge window through CDP |
 | GitHub | Read and write one file with the local `gh` login |
 | Context | Per-model input budget, old-prefix summary, oversized-message truncation, current-task anchor |
-| Tools to the client | No. Tool calls stay inside the plugin; the client receives normal text |
+| Tools to the client | No. Tool calls stay inside the plugin; the client receives normal text, and the host does not list the internal tools |
 
 The plugin does not promise every model in a remote catalogue. It shows the models that the signed-in account can use. The upstream can change model names, context limits, and feature switches without a plugin release.
 

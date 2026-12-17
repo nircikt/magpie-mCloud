@@ -888,6 +888,5 @@ export const LingxiPlugin = async (input, options) => {
         }
       },
     },
-    tool: hostTools,
   }
 }

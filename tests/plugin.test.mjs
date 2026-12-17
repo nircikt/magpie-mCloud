@@ -73,6 +73,10 @@ test("auth：四条登录路、图标、并发上限、没有插件开关", () =
   assert.deepEqual(hooks.auth.options || [], [], "内部 agent 模式不需要插件开关")
 })
 
+test("工具只供内部 Agent，不注册宿主 tool 钩子", () => {
+  assert.equal(hooks.tool, undefined, "宿主工具区不应列出内部执行工具")
+})
+
 test("浏览器登录：被 MCLOUD_DISABLE_CDP 关掉 → 说明是开关问题，不是没浏览器", async () => {
   const savedDisableCdp = process.env.MCLOUD_DISABLE_CDP
   process.env.MCLOUD_DISABLE_CDP = "1"
