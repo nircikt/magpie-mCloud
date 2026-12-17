@@ -250,15 +250,13 @@ export function createMarkerSplitter({ enabled = true } = {}) {
       if (markerIndex < 0) {
         const openMarkerIndex = fullText.indexOf(MARKER_OPEN)
         const wrapperMarkerIndex = fullText.indexOf("<tool_calls>")
-        if (openMarkerIndex >= 0 || wrapperMarkerIndex >= 0)
-          markerIndex =
-            openMarkerIndex >= 0 && (wrapperMarkerIndex < 0 || openMarkerIndex < wrapperMarkerIndex)
-              ? openMarkerIndex
-              : wrapperMarkerIndex
+        const dsmlMarkerIndex = fullText.indexOf("<｜｜DSML｜｜")
+        const candidates = [openMarkerIndex, wrapperMarkerIndex, dsmlMarkerIndex].filter((index) => index >= 0)
+        if (candidates.length) markerIndex = Math.min(...candidates)
       }
       let safeEnd = markerIndex >= 0 ? markerIndex : fullText.length
       if (markerIndex < 0) {
-        for (let prefixLength = 1; prefixLength <= Math.min(Math.max(MARKER_OPEN.length, "<tool_calls>".length) - 1, safeEnd); prefixLength++) {
+        for (let prefixLength = 1; prefixLength <= Math.min(Math.max(MARKER_OPEN.length, "<tool_calls>".length, "<｜｜DSML｜｜".length) - 1, safeEnd); prefixLength++) {
           if (isMarkerPrefix(fullText.slice(safeEnd - prefixLength))) {
             safeEnd -= prefixLength
             break
@@ -288,6 +286,7 @@ function stripAdjacentWrappers(sourceText) {
   return sourceText
     .replace(/<tool_calls\s*>(?=\s*<tool_call>)/gi, "")
     .replace(/(<\/tool_call>)\s*<\/tool_calls\s*>/gi, "$1")
+    .replace(/<\/?｜｜DSML｜｜\s*\/?calls>/g, "")
 }
 
 function topLevelJsonObjects(sourceText) {
@@ -323,6 +322,52 @@ function topLevelJsonObjects(sourceText) {
 }
 
 const WRAPPER_PATTERN = /<tool_calls\s*>([\s\S]*?)<\/tool_calls\s*>/g
+const DSML_INVOKE_PATTERN = /<｜｜DSML｜｜\s*invoke\s+([^>]*?)>/g
+const DSML_PARAMETER_PATTERN = /<｜｜DSML｜｜\s*parameter\s+([^>]*?)>([\s\S]*?)<\/｜｜DSML｜｜\s*parameter>/g
+const DSML_INVOKE_CLOSE_PATTERN = /<\/｜｜DSML｜｜\s*invoke>/g
+
+function dsmlAttribute(attributeText, name) {
+  const match = attributeText.match(new RegExp(`${name}="([^"]*)"`, "i"))
+  return match ? match[1] : ""
+}
+
+function decodeDsmlValue(rawValue) {
+  try {
+    return JSON.parse(rawValue)
+  } catch {
+    return rawValue
+  }
+}
+
+export function expandDsmlToolCalls(sourceText) {
+  const invocations = []
+  for (const invokeMatch of String(sourceText ?? "").matchAll(DSML_INVOKE_PATTERN)) {
+    const name = dsmlAttribute(invokeMatch[1], "name")
+    if (!name) continue
+    const endIndex = invokeMatch.index + invokeMatch[0].length
+    DSML_INVOKE_CLOSE_PATTERN.lastIndex = endIndex
+    const closeMatch = DSML_INVOKE_CLOSE_PATTERN.exec(sourceText)
+    if (!closeMatch) continue
+    const closeIndex = closeMatch.index
+    const bodyText = sourceText.slice(endIndex, closeIndex)
+    const args = {}
+    for (const parameterMatch of bodyText.matchAll(DSML_PARAMETER_PATTERN)) {
+      const parameterName = dsmlAttribute(parameterMatch[1], "name")
+      if (parameterName) args[parameterName] = decodeDsmlValue(parameterMatch[2])
+    }
+    invocations.push({ name, arguments: args, start: invokeMatch.index, end: closeIndex + closeMatch[0].length })
+  }
+  if (!invocations.length) return String(sourceText ?? "")
+  const parts = []
+  let cursor = 0
+  for (const invocation of invocations) {
+    parts.push(sourceText.slice(cursor, invocation.start))
+    parts.push(`${MARKER_OPEN}${JSON.stringify({ name: invocation.name, arguments: invocation.arguments })}${MARKER_CLOSE}`)
+    cursor = invocation.end
+  }
+  parts.push(sourceText.slice(cursor))
+  return parts.join("")
+}
 
 export function expandToolMarkerWrappers(sourceText) {
   const expandedParts = []
@@ -343,7 +388,7 @@ export function expandToolMarkerWrappers(sourceText) {
 }
 
 export function extractToolCalls(text, tools) {
-  const sourceText = String(text ?? "")
+  const sourceText = expandDsmlToolCalls(text)
   const expandedSource = expandToolMarkerWrappers(sourceText)
   const availableToolNames = new Set(
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
@@ -445,7 +490,7 @@ export function extractToolCalls(text, tools) {
     if (rangeStart > cursor) remainingText += strippedText.slice(cursor, rangeStart)
     cursor = Math.max(cursor, rangeEnd)
   }
-  const afterMarkers = strippedText.slice(cursor)
+  const afterMarkers = stripAdjacentWrappers(strippedText.slice(cursor))
   remainingText += afterMarkers
   remainingText = remainingText.replace(/\n{3,}/g, "\n\n").trim()
 

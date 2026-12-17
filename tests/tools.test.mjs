@@ -58,6 +58,21 @@ test("解析：标准标记 → 调用 + 剩余正文", () => {
   assert.equal(text, "")
 })
 
+test("解析：DSML 工具调用 → 标准调用，标签不进正文", () => {
+  const dsmlText = [
+    "<｜｜DSML｜｜ calls>",
+    '<｜｜DSML｜｜ invoke name="read">',
+    '<｜｜DSML｜｜ parameter name="path" string="true">a.txt</｜｜DSML｜｜ parameter>',
+    "</｜｜DSML｜｜ invoke>",
+    "</｜｜DSML｜｜ calls>",
+  ].join("\n")
+  const parsed = extractToolCalls(dsmlText, toolDeclarations)
+  assert.equal(parsed.calls.length, 1)
+  assert.equal(parsed.calls[0].name, "read")
+  assert.deepEqual(JSON.parse(parsed.calls[0].arguments), { path: "a.txt" })
+  assert.doesNotMatch(parsed.text, /DSML|invoke|parameter/)
+})
+
 test("解析：正文和标记混在一起时，正文留着", () => {
   const { calls, text } = extractToolCalls(
     '我去看看。\n<tool_call>{"name":"read","arguments":{"path":"a"}}</tool_call>',
