@@ -70,6 +70,7 @@ export function createAgentRuntime({ hostTools, maxRounds = DEFAULT_MAX_ROUNDS }
         onModel,
       })
       const rawOutput = turnResult.agentMarkers || turnResult.text || ""
+      if (process.env.MAGPIE_MCLOUD_DEBUG_TOOL) console.log("[mcloud-tool]", JSON.stringify({ source: turnResult.agentMarkers ? "agentMarkers" : "text", rawOutput: rawOutput.slice(0, 4000), text: turnResult.text, reasoning: turnResult.reasoning, code: turnResult.code }))
       const extracted = extractToolCalls(rawOutput, toolDefinitions)
       const calls = extracted.calls
       const recognizedCall =

@@ -465,7 +465,7 @@ export function extractToolCalls(text, tools) {
     (tools || []).map((toolDefinition) => (toolDefinition?.function || toolDefinition || {}).name).filter(Boolean),
   )
   const strippedText = stripAdjacentWrappers(expandedSource)
-  if (!strippedText.includes(MARKER_OPEN.slice(0, -1)))
+  if (!strippedText.includes(MARKER_OPEN))
     return { calls: [], text: strippedText, rejected: [], afterMarkers: "", rawText: String(text ?? "") }
 
   const calls = []
